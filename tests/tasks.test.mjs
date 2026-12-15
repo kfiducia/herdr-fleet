@@ -1,0 +1,1209 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import {
+  all, arg, calls, databaseTimer, drawingHost, exec, failure, find, KIT_NIGHT, load,
+  nativePlatform, nativeWindow, one, same, success, svgsOf, temporary, texts, timedContext,
+} from "./helpers.mjs";
+import { temporaryKdb } from "./mod-fixtures.mjs";
+
+const shop = { id: "shop", name: "Shop", folder: "/work/shop", machine: null };
+const acme = { id: "acme", name: "Acme", folder: "/work/acme", machine: null };
+const remoteShop = { ...shop, machine: "light" };
+const remoteShopWithSlash = { ...remoteShop, folder: `${remoteShop.folder}/` };
+const TURN_ON = "Turn on for my agents";
+const TELL = "Tell running agents";
+const TOLD_ONE = "Told 1 running agent. New conversations read it when they start.";
+const TODO_APP_HOME = "/app";
+const TODO_SCRIPT = `${TODO_APP_HOME}/mods/fleet-panel/fleet-todo`;
+const TODO_WORDS = "Pack the release notes";
+const FOLLOW_MS = 300;
+const terminalId = "t42";
+const EARLIER = "tasks-earlier";
+const GO_TO_AGENT = "Go to agent";
+
+const saveProject = async (db, { name, folder, machine }) => (await db.addProject({ name, folder, machine: machine ?? undefined })).row;
+const activeSpace = (project) => () => [{ ...project, active: true }];
+const selectProject = (project) => () => [shop, acme].map((p) => ({ ...p, active: p === project }));
+
+const control = (panel, id) => find(panel, (el) => el.tag === id || arg(el, "id") === id);
+const wordsAt = (panel, id) => {
+  const element = control(panel, id);
+  return element ? texts(element) : [];
+};
+const startTasks = async (
+  db, { exec: hostExec, todoExec = async () => success("off\n"), ...host } = {}, { every, ...context } = {},
+) => {
+  const { Tasks } = await load("fleet-panel/tasks.js", ["Tasks"], {
+    ...drawingHost(),
+    theme: () => KIT_NIGHT,
+    spaces: () => [],
+    home: () => "/Users/jj",
+    appHome: () => TODO_APP_HOME,
+    exec: (program, args, options) => program === "sh" && args[0] === TODO_SCRIPT
+      ? todoExec(args[1])
+      : hostExec?.(program, args, options) ?? Promise.resolve(failure("Unexpected command")),
+    ...host,
+  });
+  const { cx, drain, pending } = timedContext([], { stop_propagation() {}, ...context });
+  const view = new Tasks(db);
+  view.init(every ? { ...cx, timer: { ...cx.timer, every } } : cx);
+  await drain();
+  const page = () => view.render();
+  const click = (id) => {
+    const target = control(page(), id);
+    assert.ok(target, id);
+    one(target, "on_click")(null, cx);
+  };
+  return { view, cx, drain, pending, page, click };
+};
+
+const storedTodo = (project, extra = {}) => ({ id: project, project, text: TODO_WORDS, created: 1000, ...extra });
+const writeTodo = async (db, step) => {
+  const { q } = await load("fleet-panel/kdb.js", ["q"]);
+  const columns = ["id", "project", "text", "created", "by", "detail", "started_at", "done_at", "by_name"]
+    .concat(step.by_since == null ? [] : ["by_since"]);
+  const values = columns.map((key) => q(step[key])).join(",");
+  await db.run(`INSERT INTO todos(${columns.join(",")}) VALUES(${values});`);
+};
+const todoNames = (db) => db.read("SELECT id, by_name FROM todos ORDER BY created;");
+const NAME_UPDATE = "UPDATE todos SET by_name=";
+const interceptSql = (t, db, intercept) => {
+  const sql = db.sql.bind(db);
+  t.mock.method(db, "sql", (statement) => intercept(String(statement), (next = statement) => sql(next)));
+};
+const stepId = ({ id }) => `tasks-step-${id}`;
+const sentTo = (hc) => hc.mock.calls.map(({ arguments: [argv] }) => argv).filter(([verb]) => verb === "send");
+const followWithin = (every, cx) => {
+  for (const { arguments: [ms, tick] } of every.mock.calls) if (ms <= FOLLOW_MS) tick(cx);
+};
+const polledTasks = async (t, db, host = {}) => {
+  const every = t.mock.fn(() => ({ cancel() {} }));
+  const notify = t.mock.fn();
+  const tasks = await startTasks(db, host, { every, notify });
+  const tick = every.mock.calls.find(({ arguments: [ms] }) => ms === 4000)?.arguments[1];
+  assert.equal(typeof tick, "function", "Tasks schedules the to-do poll every four seconds");
+  return {
+    ...tasks, notify,
+    follow: () => followWithin(every, tasks.cx),
+    poll: async () => { tick(tasks.cx); await tasks.drain(); },
+  };
+};
+
+const shopKdb = async (t) => {
+  const { db } = await temporaryKdb(t);
+  return { db, ...(await saveProject(db, shop)) };
+};
+
+const shopAgentTodo = async (t, extra = {}) => {
+  const { db, id } = await shopKdb(t);
+  const step = storedTodo(id, { by: terminalId, ...extra });
+  await writeTodo(db, step);
+  return { db, step };
+};
+const namedAgentInShop = (name, terminal = {}) => ({
+  spaces: activeSpace(shop),
+  terminals: () => [{ address: terminalId, labels: { "fleet.shown": name }, ...terminal }],
+});
+
+test("The to-do poll redraws when an agent changes the list but keeps the same rows when nothing changed.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const { view, page, notify, poll } = await polledTasks(t, db, { spaces: activeSpace(shop) });
+  const redraws = notify.mock.callCount();
+  const before = view.todos;
+  await writeTodo(db, storedTodo(id));
+  await poll();
+  assert.notEqual(view.todos, before);
+  assert.ok(texts(page()).includes(TODO_WORDS));
+  assert.equal(notify.mock.callCount(), redraws + 1);
+  const after = view.todos;
+  await poll();
+  assert.equal(view.todos, after);
+  assert.equal(notify.mock.callCount(), redraws + 1);
+});
+
+test("The to-do poll finds an agent's first item in a newly saved project.", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const { page, poll } = await polledTasks(t, db, { spaces: activeSpace(acme) });
+  assert.ok(control(page(), "tasks-none"));
+  const { id } = await saveProject(db, acme);
+  const step = storedTodo(id);
+  await writeTodo(db, step);
+  await poll();
+  assert.ok(wordsAt(page(), stepId(step)).includes(step.text));
+});
+
+test("Tasks follows a newly opened unsaved project and shows its empty state within 300 ms.", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const spaces = t.mock.fn(activeSpace(shop));
+  const { view, page, follow } = await polledTasks(t, db, { spaces });
+  assert.equal(view.frontProject(), `:${shop.folder}`);
+  spaces.mock.mockImplementation(activeSpace(acme));
+  follow();
+
+  assert.equal(view.frontProject(), `:${acme.folder}`);
+  assert.ok(control(page(), "tasks-none"));
+  same(await db.projects(), []);
+});
+
+test("Tasks shows the saved repository's to-do from an unsaved space in a subfolder.", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const repo = { ...shop, folder: "/work/repo" };
+  const mobile = { id: "mobile", name: "Mobile", folder: `${repo.folder}/mobile` };
+  const { id } = await saveProject(db, repo);
+  const todo = storedTodo(id);
+  await writeTodo(db, todo);
+
+  const { page } = await startTasks(db, { spaces: activeSpace(mobile) });
+  assert.ok(wordsAt(page(), stepId(todo)).includes(TODO_WORDS), "The repository's to-do is visible in Mobile");
+});
+
+test("Tasks redraws for the sidebar's active project within 300 ms even when no to-dos change.", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const textsByProject = [TODO_WORDS, "Review the migration"];
+  for (const [index, project] of [shop, acme].entries()) {
+    const { id } = await saveProject(db, project);
+    await writeTodo(db, storedTodo(id, { text: textsByProject[index] }));
+  }
+  const reads = t.mock.method(db, "read");
+  const spaces = t.mock.fn(selectProject(shop));
+  const { page, follow, drain, notify } = await polledTasks(t, db, { spaces });
+  const visibleSteps = () => texts(page()).filter((word) => textsByProject.includes(word));
+
+  assert.deepEqual(visibleSteps(), [textsByProject[0]]);
+  const before = { redraws: notify.mock.callCount(), reads: reads.mock.callCount() };
+  spaces.mock.mockImplementation(selectProject(acme));
+  follow();
+  assert.ok(notify.mock.callCount() > before.redraws, "Switching spaces requests a redraw without waiting on I/O");
+  await drain();
+  assert.equal(reads.mock.callCount(), before.reads, "Following the active space does not reread to-dos");
+  assert.deepEqual(visibleSteps(), [textsByProject[1]]);
+});
+
+test("Tasks shows to-dos for saved projects but not for removed projects.", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const current = await saveProject(db, shop);
+  const removed = await saveProject(db, acme);
+  await writeTodo(db, storedTodo(current.id));
+  await writeTodo(db, storedTodo(removed.id, { text: "An item from a removed project" }));
+  await db.removeProject(removed.id);
+
+  const { page, view } = await startTasks(db, { spaces: activeSpace(shop) });
+  assert.ok(texts(page()).includes(TODO_WORDS));
+  assert.equal(view.todos.some((todo) => todo.project === removed.id), false);
+});
+
+test("Tasks shows only the viewed project even when another project has an open to-do.", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const other = await saveProject(db, acme);
+  await writeTodo(db, storedTodo(other.id));
+  const { page } = await startTasks(db, { spaces: activeSpace(shop) });
+  const panel = page();
+  assert.ok(!texts(panel).includes(TODO_WORDS));
+  assert.deepEqual(wordsAt(panel, "tasks-none-action"), [TURN_ON]);
+});
+
+test("Open spaces count once per project, preferring saved projects and skipping the local home.", async () => {
+  const { withSpaces } = await load("fleet-panel/todo.js", ["withSpaces"]);
+  const home = "/Users/jj";
+  const remoteHome = { name: "Remote home", folder: home, machine: "light" };
+  const open = [remoteShop, remoteShopWithSlash, shop, { name: "Home", folder: home }, remoteHome];
+  const projects = withSpaces([shop], open, home);
+  same(projects.map(({ name, folder, machine, auto }) => [name, folder, machine, Boolean(auto)]), [
+    [shop.name, shop.folder, shop.machine, false],
+    [remoteShop.name, remoteShop.folder, remoteShop.machine, true],
+    [remoteHome.name, remoteHome.folder, remoteHome.machine, true],
+  ]);
+});
+
+test("Empty Tasks installs the rule before telling running agents, even if the switch is already on.", async (t) => {
+  let installed = false;
+  const rule = "Keep the project to-do up to date.";
+  const todoExec = t.mock.fn(async (verb) => {
+    if (verb === "rule") return success(rule + "\n");
+    if (verb === "install") installed = true;
+    return success(installed ? "on\n" : "off\n");
+  });
+  const local = "t1";
+  const refused = "t2";
+  const hc = t.mock.fn(async ([verb, address]) =>
+    verb === "send" && address === refused ? failure("Agent disconnected") : success(""));
+  const agents = () => [
+    { address: local, status: "working" },
+    { address: refused, status: "idle" },
+    { address: "t3", status: "blocked" },
+    { address: "light/t4", status: "working" },
+  ];
+  const { page, click, drain } = await todoTasks(t, { todoExec, agents, hc });
+  const action = "tasks-none-action";
+  for (const label of [TURN_ON, TELL]) {
+    assert.deepEqual(wordsAt(page(), action), [label]);
+    click(action);
+    await drain();
+    const note = "Told 1 of 2 running agents. 1 could not be reached."
+      + " 1 is waiting on its own question; answer, then tell agents again. New conversations read it when they start.";
+    assert.ok(texts(page()).includes(note));
+  }
+  assert.deepEqual(todoVerbs(todoExec), [
+    "status", "steps", "install", "status", "rule", "steps", "install", "status", "rule",
+  ]);
+  same(sentTo(hc), [local, refused, local, refused].map((address) => ["send", address, rule]));
+});
+
+test("Tasks shows what could not be installed alongside the note about who was told.", async (t) => {
+  const skipped = "Codex already has developer instructions.";
+  const replies = [success("off\n"), success("add start done list\n"), failure(skipped), success("on\n"), success("Keep your to-do up to date.")].values();
+  const { page, click, drain } = await todoTasks(t, {
+    todoExec: async () => replies.next().value,
+    agents: () => [{ address: terminalId, status: "working" }],
+    hc: async () => success(""),
+  });
+
+  click("tasks-none-action");
+  await drain();
+  const panel = page();
+  const words = texts(panel).join("\n");
+  assert.ok(words.includes(TOLD_ONE), "Tasks still confirms that a running agent was told");
+  assert.ok(words.includes(skipped), "Tasks shows the install warning even when the switch is on");
+  assert.deepEqual(wordsAt(panel, "tasks-none-action"), [TELL]);
+});
+
+const tryTodoInstallWithConflict = async (t) => {
+  const warning = "Codex already has developer instructions.";
+  const rule = "Keep the project to-do up to date.";
+  const todoExec = async (verb) => {
+    if (verb === "install") return failure(warning);
+    return success(verb === "rule" ? rule : "off");
+  };
+  const hc = t.mock.fn(async () => success(""));
+  const host = { agents: () => [{ address: terminalId, status: "idle" }], hc };
+  const tasks = await todoTasks(t, { ...host, todoExec });
+  tasks.click("tasks-none-action");
+  await tasks.drain();
+
+  const { agentsTodo } = await load("fleet-settings/script-switch.js", ["agentsTodo"], {
+    ...host, ...drawingHost(), appHome: () => TODO_APP_HOME,
+    exec: async (_program, [, verb]) => todoExec(verb),
+  });
+  const { cx, drain } = timedContext([]);
+  const setting = agentsTodo(cx);
+  await drain();
+  setting.set(true, cx);
+  await drain();
+
+  const notices = [tasks.page(), setting.row({}, "")].map((page) => texts(page).join("\n"));
+  return { tasks, setting, hc, warning, rule, notices };
+};
+
+test("Tasks and Settings tell running agents even when the to-do rule cannot be installed.", async (t) => {
+  const { tasks, setting, hc, warning, rule, notices } = await tryTodoInstallWithConflict(t);
+  for (const words of notices) assert.ok(words.includes(warning), "The installation warning remains visible");
+  assert.deepEqual(wordsAt(tasks.page(), "tasks-none-action"), [TURN_ON]);
+  assert.equal(setting.on, false);
+  same(sentTo(hc), Array.from({ length: 2 }, () => ["send", terminalId, rule]));
+  for (const words of notices) assert.match(words, /Told 1 running agent/);
+});
+
+test("Tasks and Settings do not promise the rule to new conversations when setup stays off.", async (t) => {
+  const { notices } = await tryTodoInstallWithConflict(t);
+  assert.deepEqual(notices.filter((words) => /new conversations read it/i.test(words)), []);
+});
+
+const deliverTodoTo = async (addresses, status = "idle") => {
+  const { promise: unanswered } = Promise.withResolvers();
+  const outcomes = {
+    refused: failure("Agent disconnected"),
+    silent: unanswered,
+  };
+  const { tellAgents, toldWords } = await load("fleet-panel/todo-switch.js", ["tellAgents", "toldWords"], {
+    appHome: () => TODO_APP_HOME,
+    exec: async () => success("Keep your to-do up to date."),
+    agents: () => addresses.map((address) => ({ address, status })),
+    hc: async ([, address]) => outcomes[address] ?? success(""),
+  });
+  const deadlines = [];
+  const { cx } = timedContext(deadlines);
+  const delivery = tellAgents(cx.timer);
+  await nextTurn();
+  for (const [, expire] of deadlines) expire();
+  const result = await delivery;
+  return { result, text: toldWords(result) };
+};
+
+test("Telling running agents distinguishes a refusal, an unanswered send, and no running agents.", async () => {
+  for (const [addresses, expected, words] of [
+    [["refused"], { tried: 1, sent: 0, unsure: 0, failed: false }, /Told 0 of 1.*1 could not be reached/],
+    [["silent"], { tried: 1, sent: 0, unsure: 1, failed: false }, /Told 0 of 1.*1 did not answer/],
+    [[], { tried: 0, sent: 0, unsure: 0, failed: false }, /No agent is running here now/],
+  ]) {
+    const { result, text } = await deliverTodoTo(addresses);
+    assert.match(text, words);
+    same(result, { ...expected, waiting: 0 });
+  }
+});
+
+test("Telling agents on light names light when no agents are running there.", async () => {
+  const { toldWords } = await load("fleet-panel/todo-switch.js", ["toldWords"]);
+  assert.equal(toldWords({}, false, remoteShop.machine), "No agent is running on light now.");
+});
+
+test("Telling running agents skips an agent waiting for my answer and says to answer before trying again.", async () => {
+  const { result, text } = await deliverTodoTo([terminalId], "blocked");
+  assert.match(text, /No agent was told\. 1 is waiting on its own question; answer, then tell agents again/);
+  same(result, { tried: 0, sent: 0, unsure: 0, waiting: 1, failed: false });
+});
+
+test("Telling running agents counts unanswered sends separately from refusals.", async () => {
+  const { text } = await deliverTodoTo(["confirmed", "silent", "refused"]);
+  assert.match(text, /Told 1 of 3 running agents/);
+  assert.match(text, /1 did not answer; look at it before telling again/);
+  assert.match(text, /1 could not be reached/);
+});
+
+test("Empty Tasks on Windows tells me where to-dos appear without offering an unavailable switch.", async (t) => {
+  const { page } = await todoTasks(t, { window: () => ({ platform: "windows" }) });
+  const panel = page();
+  const empty = "tasks-none";
+  assert.ok(wordsAt(panel, empty).length, "Windows still shows an empty-state message");
+  assert.ok(!control(panel, `${empty}-action`), "Windows does not offer the agent switch");
+});
+
+const remoteTodoHost = async (t, Kdb, machine, {
+  todoExec = async () => success("off\n"), readPlans = () => undefined,
+} = {}) => {
+  const home = await temporary(t);
+  const config = nativePlatform === "windows" ? ["AppData", "Roaming"] : [".config"];
+  const app = join(home, ...config, "herdr-app");
+  const script = join(app, "mods", "fleet-panel", "fleet-todo");
+  const db = new Kdb(databaseTimer, join(app, "data", "fleet"));
+  await db.open();
+  const run = async (command, args, options) => {
+    assert.equal(options?.on, machine);
+    if (args.at(-1)?.includes("OSVersion.Platform")) {
+      return nativePlatform === "windows" ? success("Win32NT\n") : failure("Command not found", 127);
+    }
+    if (args.at(-1)?.endsWith("$HOME") || args.at(-1) === 'printf %s "$HOME"') return success(home);
+    if (command === "sh" && args[0] === script) return todoExec(args[1]);
+    if (command === "sqlite3" && args.some((arg) => arg.includes("SELECT todos.*"))) {
+      const reply = readPlans();
+      if (reply) return reply;
+    }
+    return exec(command, args, options);
+  };
+  return { db, host: { exec: run, window: nativeWindow } };
+};
+
+const todoTasks = async (t, host = {}) => {
+  const { db } = await temporaryKdb(t);
+  return startTasks(db, { spaces: activeSpace(shop), ...host });
+};
+
+const tasksDatabases = async (t, options) => {
+  const { db, Kdb } = await temporaryKdb(t);
+  const remote = await remoteTodoHost(t, Kdb, remoteShop.machine, options);
+  return { db, remote };
+};
+
+const tasksOnLight = async (t, remoteExec, { todoExec, heldProject, readPlans, ...host } = {}) => {
+  const { db, remote } = await tasksDatabases(t, { todoExec: remoteExec, readPlans });
+  if (heldProject) {
+    const { id } = await saveProject(remote.db, heldProject);
+    await writeTodo(remote.db, storedTodo(id));
+  }
+  return polledTasks(t, db, {
+    ...remote.host, window: () => ({ platform: "macos" }),
+    spaces: activeSpace(remoteShop), todoExec, ...host,
+  });
+};
+const todoVerbs = (mock) => mock.mock.calls.flatMap(({ arguments: args }) => args);
+const LIGHT_TODO_RULE = "Keep the project to-do up to date.";
+
+const switchScript = (installed = false) => {
+  const script = (verb) => {
+    if (verb === "install") installed = true;
+    return success(verb === "rule" ? LIGHT_TODO_RULE : installed ? "on\n" : "off\n");
+  };
+  script.turnOff = () => { installed = false; };
+  return script;
+};
+
+const lightTodoSwitch = async (t, { initiallyOn = false, ...host } = {}) => {
+  const remote = t.mock.fn(async (verb) => script(verb));
+  const script = switchScript(initiallyOn);
+  const tasks = await tasksOnLight(t, remote, host);
+  const installFrom = async (action, label) => {
+    assert.deepEqual(wordsAt(tasks.page(), action), [label]);
+    const before = remote.mock.callCount();
+    tasks.click(action);
+    await tasks.drain();
+    assert.deepEqual(todoVerbs(remote).slice(before), ["steps", "install", "status", "rule"]);
+  };
+  return { ...tasks, remote, installFrom, turnOff: script.turnOff };
+};
+
+test("Tasks can turn on agents on light when the project already has a to-do.", async (t) => {
+  const { page, installFrom } = await lightTodoSwitch(t, { heldProject: shop });
+  assert.ok(texts(page()).includes(TODO_WORDS), "The project already shows a to-do");
+  await installFrom("tasks-switch", TURN_ON);
+});
+
+test("Tasks on Windows can turn on agents for the active project on light.", async (t) => {
+  const { installFrom } = await lightTodoSwitch(t, { window: () => ({ platform: "windows" }) });
+  await installFrom("tasks-none-action", TURN_ON);
+});
+
+test("Tell running agents turns the rule back on when it was turned off on light.", async (t) => {
+  const { view, cx, drain, installFrom, turnOff } = await lightTodoSwitch(t, { initiallyOn: true });
+  turnOff();
+  view.follow(cx);
+  view.load(cx);
+  await drain();
+
+  await installFrom("tasks-none-action", TELL);
+});
+
+test("One press in Tasks turns on the to-do on light and tells only light's running agents.", async (t) => {
+  const local = t.mock.fn(async (verb) => success(verb === "rule" ? "Local to-do rule" : "off\n"));
+  const running = `${remoteShop.machine}/t3`;
+  const agents = () => [
+    ...[terminalId, "grey/t2", running].map((address) => ({ address, status: "working" })),
+    { address: `${remoteShop.machine}/t4`, status: "blocked" },
+  ];
+  const hc = t.mock.fn(async () => success(""));
+  const { click, drain, remote } = await lightTodoSwitch(t, { todoExec: local, agents, hc });
+  click("tasks-none-action");
+  await drain();
+
+  same(
+    { light: todoVerbs(remote), local: todoVerbs(local), sent: sentTo(hc) },
+    { light: ["status", "steps", "install", "status", "rule"], local: [], sent: [["send", running, LIGHT_TODO_RULE]] },
+  );
+});
+
+test("Empty Tasks reads light's switch rather than this computer's switch.", async (t) => {
+  const { page } = await tasksOnLight(t, async () => success("on\n"), {
+    todoExec: async () => success("off\n"),
+  });
+  assert.deepEqual(wordsAt(page(), "tasks-none-action"), [TELL]);
+});
+
+test("Turn on tells me to update light's older fleet without installing or reading the rule.", async (t) => {
+  const unsupported = failure('fleet-todo: usage: fleet-todo add "<step>" "<detail>"');
+  const remote = t.mock.fn(async (verb) => verb === "steps" ? unsupported : success("off\n"));
+  const { click, drain, page } = await tasksOnLight(t, remote);
+  const action = "tasks-none-action";
+  assert.deepEqual(wordsAt(page(), action), [TURN_ON]);
+  click(action);
+  await drain();
+
+  const notice = "light has an older fleet: update it there, then turn this on again.";
+  assert.ok(wordsAt(page(), "tasks-turned").includes(notice));
+  assert.deepEqual(todoVerbs(remote), ["status", "steps"]);
+});
+
+test("Tasks offers no Turn on button when light runs Windows.", async (t) => {
+  const windows = async (program, args, { on }) => {
+    assert.equal(on, remoteShop.machine);
+    const command = args.at(-1);
+    if (command.includes("OSVersion.Platform")) return success("Win32NT");
+    if (command.endsWith("$HOME")) return success("C:\\Users\\agent");
+    if (program === "sqlite3") return success(args.filter((arg) => arg.startsWith(".print ")).map((arg) => arg.slice(7)).join("\n"));
+    if (program === "sh") return failure("The term 'sh' is not recognized as a name of a cmdlet, function, script file, or executable program.");
+    return program === "pwsh" ? success("") : failure("Command not found");
+  };
+  const { page } = await todoTasks(t, { spaces: activeSpace(remoteShop), exec: windows });
+  const panel = page();
+  assert.ok(wordsAt(panel, "tasks-none").length, "The Windows project has loaded");
+  assert.equal(control(panel, "tasks-none-action"), null);
+});
+
+test("Tasks refreshes light's switch after 15 seconds without leaving the project.", async (t) => {
+  let now = 1_800_000_000_000;
+  const { page, poll, remote, turnOff } = await lightTodoSwitch(t, {
+    initiallyOn: true,
+    Date: class extends globalThis.Date { static now() { return now; } },
+  });
+  const label = () => wordsAt(page(), "tasks-none-action");
+  assert.deepEqual(label(), [TELL]);
+  turnOff();
+
+  now += 14_999;
+  await poll();
+  assert.deepEqual(label(), [TELL]);
+  now += 1;
+  await poll();
+  assert.deepEqual(label(), [TURN_ON]);
+  assert.deepEqual(todoVerbs(remote), ["status", "status"]);
+});
+
+const unreachablePlans = () => failure("Connection to light failed");
+
+test("Tasks says it cannot read light's plans and hides Turn on when it has no cached steps.", async (t) => {
+  const { page } = await tasksOnLight(t, undefined, { readPlans: unreachablePlans });
+  const panel = page();
+  assert.ok(wordsAt(panel, "tasks-unread").includes("Could not reach light to read its plans"));
+  assert.ok(!texts(panel).includes(TURN_ON));
+});
+
+test("Tasks keeps light's cached steps and warns they may be out of date after a failed read.", async (t) => {
+  let reachable = true;
+  const { page, poll } = await tasksOnLight(t, undefined, {
+    heldProject: shop,
+    readPlans: () => reachable ? undefined : unreachablePlans(),
+  });
+  assert.ok(texts(page()).includes(TODO_WORDS));
+  assert.equal(control(page(), "tasks-unread"), null);
+
+  reachable = false;
+  await poll();
+  const panel = page();
+  assert.ok(texts(panel).includes(TODO_WORDS));
+  assert.ok(wordsAt(panel, "tasks-unread").includes("Could not reach light; these steps may be out of date"));
+});
+
+test("Tasks shows the plan kept in light's saved repository from an unsaved subfolder on light.", async (t) => {
+  const repo = { ...shop, folder: "/repo" };
+  const spaces = activeSpace({ ...remoteShop, folder: `${repo.folder}/pkg` });
+  const { page } = await tasksOnLight(t, undefined, { heldProject: repo, spaces });
+  assert.ok(texts(page()).includes(TODO_WORDS));
+});
+
+const selectAt = (tasks, spaces) => (project) => {
+  spaces.mock.mockImplementation(activeSpace(project));
+  tasks.view.follow(tasks.cx);
+};
+
+test("Tasks rereads light's switch when returning from a project on this computer.", async (t) => {
+  let turnedOn = true;
+  const spaces = t.mock.fn(activeSpace(remoteShop));
+  const tasks = await tasksOnLight(t, async () => success(turnedOn ? "on\n" : "off\n"), { spaces });
+  const visit = selectAt(tasks, spaces);
+  const label = () => wordsAt(tasks.page(), "tasks-none-action");
+  assert.deepEqual(label(), [TELL]);
+
+  visit(shop);
+  await tasks.drain();
+  turnedOn = false;
+  visit(remoteShop);
+  await tasks.drain();
+
+  assert.deepEqual(label(), [TURN_ON]);
+});
+
+test("A late status reply from light cannot overwrite a successful Turn on.", { timeout: 10000 }, async (t) => {
+  const stale = Promise.withResolvers();
+  const reading = Promise.withResolvers();
+  let held = false;
+  const script = switchScript();
+  const remote = async (verb) => {
+    if (verb === "status" && !held) {
+      held = true;
+      reading.resolve();
+      return stale.promise;
+    }
+    return script(verb);
+  };
+  const spaces = t.mock.fn(activeSpace(shop));
+  const tasks = await tasksOnLight(t, remote, { spaces });
+  const action = "tasks-none-action";
+  selectAt(tasks, spaces)(remoteShop);
+  await reading.promise;
+  try {
+    tasks.click(action);
+    await tasks.pending.at(-1);
+    assert.deepEqual(wordsAt(tasks.page(), action), [TELL]);
+  } finally {
+    stale.resolve(success("off\n"));
+    await tasks.drain();
+  }
+  assert.deepEqual(wordsAt(tasks.page(), action), [TELL]);
+});
+
+test("Opening Tasks shows a skeleton before its first load.", async () => {
+  const { Panel } = await load("fleet-panel/main.js", ["Panel"], {
+    ...drawingHost(),
+    props: () => ({ panel: "issues" }),
+    spaces: () => [],
+    appHome: () => "/app",
+    theme: () => KIT_NIGHT,
+  });
+  const { cx } = timedContext([]);
+  const panel = new Panel();
+  panel.init({}, cx);
+  assert.ok(control(panel.render(cx), "fleet-skeleton"));
+});
+
+
+test("Tasks groups plan steps by computer and agent, in creation order, with work in progress first.", async () => {
+  const { plansOf, stepState } = await load("fleet-panel/todo.js", ["plansOf", "stepState"]);
+  const step = (id, created, props = {}) => ({ place: "shop", ...storedTodo(shop.id, { id, created, by: terminalId, ...props }) });
+  const todos = [
+    step("next", 30),
+    step("remote", 90, { on: remoteShop.machine }),
+    step("finished", 10, { started_at: 11, done_at: 15 }),
+    step("doing", 20, { started_at: 25 }),
+    step("other agent", 80, { by: "t2" }),
+    step("other project", 100, { project: acme.id, place: "acme", started_at: 101 }),
+  ];
+  same(plansOf(todos.filter((s) => s.place === "shop")).map(({ on, by, steps }) => [on, by, steps.map((s) => [s.id, stepState(s)])]), [
+    ["", terminalId, [["finished", "done"], ["doing", "doing"], ["next", "next"]]],
+    [remoteShop.machine, terminalId, [["remote", "next"]]],
+    ["", "t2", [["other agent", "next"]]],
+  ]);
+});
+
+test("An ended agent's step written before its session was known joins that session's plan, and older steps stay apart.", async () => {
+  const { plansOf } = await load("fleet-panel/todo.js", ["plansOf"]);
+  const step = (id, created, by_since) => ({ ...storedTodo(shop.id, { id, created, by: terminalId }), gone: true, by_since });
+  const plans = plansOf([step("before", 1000, null), step("first", 5000, null), step("second", 6000, 4000)]);
+  same(plans.map((plan) => plan.steps.map((s) => s.id)), [["first", "second"], ["before"]]);
+});
+
+test("An Undo that finishes after another Clear leaves the newer Undo in place.", async () => {
+  const { Tasks } = await load("fleet-panel/tasks.js", ["Tasks"]);
+  let finish;
+  const slow = new Promise((resolve) => { finish = resolve; });
+  const view = Object.assign(Object.create(Tasks.prototype), { byMachine: () => slow, read: async () => false });
+  const cx = { notify() {}, spawn: (work) => work(cx) };
+  view.cleared = { place: "shop", plans: 1, steps: [{ id: "a", on: "" }] };
+  view.undoClear(cx);
+  const newer = { place: "acme", plans: 1, steps: [{ id: "b", on: "" }] };
+  view.cleared = newer;
+  finish(true);
+  await view.writing;
+  assert.equal(view.cleared, newer);
+});
+
+const iconsIn = (element) => svgsOf(element).map((path) => path.split("/").at(-1));
+const endedRows = (panel) => all(panel, ({ tag }) => tag?.startsWith("tasks-ended-"));
+const planWith = (panel, subject) => {
+  const plan = endedRows(panel).find((row) => texts(row).includes(subject));
+  assert.ok(plan, `Earlier includes a plan for ${subject}`);
+  return plan;
+};
+
+test("Tasks puts a step created before a terminal was reused under the ended agent without the working mark.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const earlier = storedTodo(id, { by: terminalId, started_at: 1200 });
+  const name = "Current agent";
+  await writeTodo(db, earlier);
+  const reused = await startTasks(db, {
+    spaces: activeSpace(shop),
+    terminals: () => [{ address: terminalId, created_ms: 2000, labels: { "fleet.shown": name } }],
+  });
+  const { page, click } = reused;
+
+  click(EARLIER);
+  const plan = planWith(page(), earlier.text);
+  assert.ok(!texts(plan).includes(name), "The new session does not get credit for an earlier step");
+  click(plan.tag);
+  const item = control(page(), stepId(earlier));
+  assert.ok(item, "The ended agent's step shows once its plan is open");
+  assert.ok(!iconsIn(item).includes("working.svg"));
+});
+
+test("Tasks saves the live agent's name on its steps and shows it after the agent ends.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const name = "O'Connor";
+  const earlier = storedTodo(id, { id: "older-step", by: terminalId, text: "Check the installer" });
+  const current = { ...earlier, id: "new-step", text: "Review the release", created: 2000 };
+  for (const step of [earlier, current]) await writeTodo(db, step);
+
+  let live = [{ address: terminalId, created_ms: current.created, labels: { "fleet.shown": name } }];
+  const { page, click, poll } = await polledTasks(t, db, { spaces: activeSpace(shop), terminals: () => live });
+  same(await todoNames(db), [{ id: earlier.id, by_name: null }, { id: current.id, by_name: name }]);
+
+  const later = { ...current, id: "later-step", text: "Tag the release", created: 3000 };
+  await writeTodo(db, later);
+  await poll();
+  await poll();
+  same(await db.read(`SELECT by_name FROM todos WHERE id='${later.id}';`), [{ by_name: name }]);
+
+  live = [];
+  await poll();
+  click(EARLIER);
+  assert.equal(texts(planWith(page(), current.text))[0], name);
+  assert.ok(!texts(planWith(page(), earlier.text)).includes(name));
+});
+
+test("A live agent's name updates on its own steps without naming a previous session's late step.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const earlier = storedTodo(id, { id: "previous-session", by: terminalId });
+  const current = { ...earlier, id: "live-session", created: 2000 };
+  await writeTodo(db, current);
+  let arrived = false;
+  interceptSql(t, db, async (sql, execute) => {
+    if (sql.startsWith(NAME_UPDATE) && !arrived) {
+      arrived = true;
+      await writeTodo(db, earlier);
+    }
+    return execute();
+  });
+
+  const program = { name: "Claude", agent: true };
+  let terminal = { address: terminalId, program };
+  const { poll } = await polledTasks(t, db, { spaces: activeSpace(shop), terminals: () => [terminal] });
+  const first = await todoNames(db);
+  const name = "Checker";
+  terminal = { ...terminal, created_ms: current.created, labels: { "fleet.shown": name } };
+  await poll();
+
+  const previous = { id: earlier.id, by_name: null };
+  same({ first, renamed: await todoNames(db) }, {
+    first: [previous, { id: current.id, by_name: program.name }],
+    renamed: [previous, { id: current.id, by_name: name }],
+  });
+});
+
+test("A live plan saves the original name again when its agent changes back to it.", async (t) => {
+  const { db, step } = await shopAgentTodo(t);
+  const original = "Builder";
+  let name = original;
+  const { poll } = await polledTasks(t, db, {
+    spaces: activeSpace(shop),
+    terminals: () => namedAgentInShop(name).terminals(),
+  });
+
+  for (const next of [original, "Checker", original]) {
+    name = next;
+    await poll();
+    same(await todoNames(db), [{ id: step.id, by_name: next }]);
+  }
+});
+
+test("A step written in the terminal's first second appears in the live agent's plan.", async (t) => {
+  const { db, step } = await shopAgentTodo(t);
+  const name = "Builder";
+  const { page } = await startTasks(db, namedAgentInShop(name, { created_ms: step.created + 500 }));
+
+  assert.ok(wordsAt(page(), stepId(step)).includes(step.text), "The live plan shows the step without opening Earlier");
+  same(await todoNames(db), [{ id: step.id, by_name: name }]);
+});
+
+test("Tasks saves the agent's name on the next poll after a write fails.", async (t) => {
+  const { db, step } = await shopAgentTodo(t);
+  let attempts = 0;
+  interceptSql(t, db, async (sql, execute) => {
+    if (sql.startsWith(NAME_UPDATE) && ++attempts === 1) throw new Error("Name write failed");
+    return execute();
+  });
+  const name = "Reviewer";
+  const { poll } = await polledTasks(t, db, namedAgentInShop(name));
+
+  same(await todoNames(db), [{ id: step.id, by_name: null }]);
+  await poll();
+  same(await todoNames(db), [{ id: step.id, by_name: name }]);
+  assert.equal(attempts, 2);
+});
+
+test("Earlier starts folded with a count and opens named plans and their step details.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const finished = storedTodo(id, {
+    id: "build", by: "t1", by_name: "Builder", text: "Build the beta", detail: "Use the signed binaries",
+    started_at: 1100, done_at: 1200,
+  });
+  const waiting = { ...finished, id: "sign", text: "Sign the installer", detail: "Use the release key", created: 1300,
+    started_at: 1400, done_at: null };
+  const completed = storedTodo(id, {
+    id: "review", by: "t2", by_name: "Reviewer", text: "Review the changes", done_at: 1500,
+  });
+  const steps = [finished, waiting, completed];
+  for (const step of steps) await writeTodo(db, step);
+  const { page, click } = await startTasks(db, { spaces: activeSpace(shop) });
+
+  const folded = page();
+  assert.deepEqual(wordsAt(folded, EARLIER), ["Earlier", "2"]);
+  assert.equal(endedRows(folded).length, 0);
+  assert.ok(!texts(folded).includes(finished.text));
+  click(EARLIER);
+  const expanded = page();
+  const stopped = planWith(expanded, finished.text);
+  const done = planWith(expanded, completed.text);
+  for (const [row, step, status] of [[stopped, finished, "Stopped at 1 of 2"], [done, completed, "Done"]]) {
+    const words = texts(row);
+    assert.equal(words[0], step.by_name, "The plan starts with the agent's name");
+    assert.equal(words.at(-1), step.text, "The first step is the subject on the second line");
+    assert.ok(words.includes(status));
+  }
+  for (const step of steps) assert.equal(control(expanded, stepId(step)), null, step.text);
+
+  click(stopped.tag);
+  for (const step of [finished, waiting]) {
+    const key = stepId(step);
+    assert.ok(wordsAt(page(), key).includes(step.text));
+    assert.ok(!wordsAt(page(), key).includes(step.detail));
+    click(key);
+    assert.ok(wordsAt(page(), key).includes(step.detail));
+  }
+  assert.equal(control(page(), stepId(completed)), null);
+});
+
+test("Earlier keeps two named agents' plans separate when they used the same terminal address.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const first = storedTodo(id, {
+    id: "pack", by: terminalId, by_name: "Packer", by_since: 800, text: "Pack the release",
+  });
+  const second = { ...first, id: "check", by_name: "Checker", by_since: 1800, text: "Check the release", created: 2000 };
+  for (const step of [first, second]) await writeTodo(db, step);
+  const { page, click } = await startTasks(db, { spaces: activeSpace(shop) });
+
+  assert.deepEqual(wordsAt(page(), EARLIER), ["Earlier", "2"]);
+  click(EARLIER);
+  for (const [mine, other] of [[first, second], [second, first]]) {
+    const plan = planWith(page(), mine.text);
+    assert.equal(texts(plan)[0], mine.by_name);
+    click(plan.tag);
+    assert.ok(control(page(), stepId(mine)));
+    assert.equal(control(page(), stepId(other)), null);
+    click(plan.tag);
+  }
+});
+
+test("Earlier keeps an ended agent's named and unnamed steps in one plan.", async (t) => {
+  const { db, step } = await shopAgentTodo(t, { by_name: "Builder", by_since: 800 });
+  const later = { ...step, id: "sign", by_name: null, text: "Sign the installer", created: 2000 };
+  await writeTodo(db, later);
+  const { page, click } = await startTasks(db, { spaces: activeSpace(shop) });
+
+  assert.deepEqual(wordsAt(page(), EARLIER), ["Earlier", "1"]);
+  click(EARLIER);
+  const plan = planWith(page(), step.text);
+  assert.equal(texts(plan)[0], step.by_name);
+  click(plan.tag);
+  for (const item of [step, later]) assert.ok(wordsAt(page(), stepId(item)).includes(item.text));
+});
+
+test("A Tasks step wraps its detail instead of truncating it.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const detail = "Read the upgrade guide and check that each supported version can still open the project.";
+  const step = storedTodo(id, { detail });
+  await writeTodo(db, step);
+  const { page } = await startTasks(db, { spaces: activeSpace(shop) });
+
+  const item = control(page(), stepId(step));
+  assert.ok(item, "The step is visible");
+  const second = find(item, (element) => arg(element, "child") === detail);
+  assert.ok(second, "The row shows the entire detail");
+  assert.equal(calls(second, "truncate").length, 0);
+});
+
+test("Tasks shows each agent's read-only plan with detail, progress, and finished steps under Done.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const name = "Release agent";
+  const now = 1_800_000_000_000;
+  const ago = (minutes) => now - minutes * 60_000;
+  const makeStep = (key, text, detail, props) =>
+    storedTodo(id, { id: key, text, detail, by: terminalId, created: ago(15), ...props });
+  const finished = makeStep("finished", "Read the notes", "Find any breaking changes", { started_at: ago(9), done_at: ago(7) });
+  const doing = makeStep("doing", "Write the summary", "Call out user-facing changes", { started_at: ago(3) });
+  const next = makeStep("next", "Publish the beta", "Wait for the macOS checks", { created: ago(10) });
+  const ended = makeStep("ended", "Check Linux", "Read the last build log", { by: "t8", created: ago(14) });
+  const anonymous = makeStep("anonymous", "Check Windows", "Confirm the installer signed", { by: null });
+  for (const step of [finished, doing, next, ended, anonymous]) await writeTodo(db, step);
+
+  const makeInput = t.mock.fn();
+  const makeCheckbox = t.mock.fn();
+  const { page, click } = await startTasks(db, {
+    ...namedAgentInShop(name),
+    Date: class extends globalThis.Date { static now() { return now; } },
+    Input: { new: makeInput }, InputState: { new: makeInput }, Checkbox: { new: makeCheckbox },
+  });
+
+  const panel = page();
+  const liveHeading = control(panel, `tasks-agent-:${terminalId}`);
+  const anonymousHeading = find(panel, ({ kids }) =>
+    kids.length === 2 && arg(kids[0], "child") === "Steps without an agent");
+  assert.ok(liveHeading && anonymousHeading);
+  assert.deepEqual(texts(liveHeading), [name, "1 of 3 done", GO_TO_AGENT]);
+  assert.deepEqual(texts(anonymousHeading), ["Steps without an agent", "0 of 1 done"]);
+  const { parent: livePlan } = liveHeading;
+  const { parent: anonymousPlan } = anonymousHeading;
+  const stepIn = (plan, step) => {
+    const item = control(plan, stepId(step));
+    assert.ok(item, step.text);
+    return item;
+  };
+  const checkStep = (plan, step, time, icon) => {
+    const item = stepIn(plan, step);
+    const [first, second] = item.kids[0].kids;
+    assert.deepEqual(texts(first), [step.text, time]);
+    assert.deepEqual(texts(second), [step.detail]);
+    assert.deepEqual(iconsIn(item), [icon]);
+    assert.equal(arg(item, "on_click"), undefined, "The step in progress is not a toggle");
+  };
+  const checkShort = (plan, step, time, icon) => {
+    const item = stepIn(plan, step);
+    assert.deepEqual(texts(item), [step.text, time]);
+    assert.deepEqual(iconsIn(item), [icon]);
+  };
+  checkStep(livePlan, doing, "3m", "working.svg");
+  checkStep(anonymousPlan, anonymous, "15m", "circle.svg");
+  checkShort(livePlan, next, "10m", "circle.svg");
+  click(stepId(next));
+  assert.ok(wordsAt(page(), stepId(next)).includes(next.detail), "A later step opens its detail on a press");
+
+  assert.equal(control(panel, stepId(ended)), null, "An ended agent's plan starts folded");
+  click(EARLIER);
+  const plan = planWith(page(), ended.text);
+  assert.deepEqual(texts(plan), [ended.text, "14m", "Stopped at 0 of 1"]);
+  const endedStep = stepId(ended);
+  click(plan.tag);
+  checkShort(page(), ended, "14m", "circle.svg");
+  click(endedStep);
+  const item = stepIn(page(), ended);
+  assert.deepEqual(texts(item), [ended.text, "14m", ended.detail]);
+  assert.deepEqual(iconsIn(item), ["circle.svg"]);
+  click(endedStep);
+  checkShort(page(), ended, "14m", "circle.svg");
+
+  const done = `tasks-done-:${terminalId}:`;
+  assert.deepEqual(wordsAt(livePlan, done), ["Done", "1"]);
+  assert.equal(control(panel, stepId(finished)), null);
+
+  click(done);
+  const expanded = page();
+  checkShort(expanded, finished, "7m", "check.svg");
+  click(done);
+  assert.equal(control(page(), stepId(finished)), null);
+
+  assert.equal(makeInput.mock.callCount(), 0);
+  assert.equal(makeCheckbox.mock.callCount(), 0);
+  assert.ok(!iconsIn(expanded).includes("square.svg"), "The plan does not draw a checkbox");
+});
+
+test("Tasks follows a project on light by folder, and names the agent from light's live terminal.", async (t) => {
+  const { db, remote } = await tasksDatabases(t);
+  const home = await saveProject(remote.db, shop);
+  const saved = await saveProject(db, remoteShopWithSlash);
+  assert.notEqual(home.id, saved.id);
+
+  const name = "Release agent on light";
+  const terminals = () => [
+    { address: terminalId, labels: { "fleet.shown": "Local agent" } },
+    { address: `${remoteShop.machine}/${terminalId}`, labels: { "fleet.shown": name } },
+  ];
+  const spaces = () => [{ ...remoteShopWithSlash, active: true }];
+  const { page, poll } = await polledTasks(t, db, { ...remote.host, terminals, spaces });
+  assert.ok(control(page(), "tasks-none"));
+
+  const step = storedTodo(home.id, { by: terminalId, detail: "Assemble the tested changes" });
+  await writeTodo(remote.db, step);
+  await poll();
+  const panel = page();
+  const words = texts(panel);
+  assert.ok(words.includes(name));
+  assert.ok(!words.includes("Local agent"));
+  for (const word of [step.text, step.detail]) assert.ok(wordsAt(panel, stepId(step)).includes(word), word);
+  same(await db.read("SELECT * FROM todos;"), []);
+  same(await remote.db.read("SELECT by_name FROM todos;"), [{ by_name: name }]);
+});
+
+for (const [description, pane] of [["focuses the live agent's pane", "p7"], ["opens a background helper", null]]) {
+  test(`Go to agent ${description} on its computer.`, async (t) => {
+    const { db, remote } = await tasksDatabases(t);
+    const { id } = await saveProject(remote.db, shop);
+    await writeTodo(remote.db, storedTodo(id, { by: terminalId }));
+
+    const address = `${remoteShop.machine}/${terminalId}`;
+    const run = t.mock.fn();
+    const agent = pane ? { address, pane } : { address };
+    const { page, click } = await startTasks(db, {
+      ...remote.host, spaces: activeSpace(remoteShop), terminals: () => [{ address }], agents: () => [agent], run,
+    });
+
+    const action = `tasks-agent-${remoteShop.machine}:${terminalId}-action`;
+    assert.deepEqual(wordsAt(page(), action), [GO_TO_AGENT]);
+    click(action);
+    const expected = pane ? ["pane.focus", { pane }] : ["terminal.peek", { terminal: address }];
+    same(run.mock.calls.map(({ arguments: args }) => args), [expected]);
+  });
+}
+
+test("Clear removes only the viewed earlier plan on its computer, and Undo restores every column.", async (t) => {
+  const { db, remote } = await tasksDatabases(t);
+  const remoteProject = await saveProject(remote.db, shop);
+  const localProject = await saveProject(db, acme);
+  const finished = storedTodo(remoteProject.id, {
+    id: "release", by: terminalId, by_name: "O'Connor", by_since: 800, text: "Pack the release",
+    detail: "Include the user's guide", started_at: 1100, done_at: 1200,
+  });
+  const next = storedTodo(remoteProject.id, {
+    id: "notes", by: terminalId, by_name: finished.by_name, by_since: finished.by_since, created: 1300,
+  });
+  const current = storedTodo(remoteProject.id, { id: "current", text: "Check the current build", created: 1400 });
+  for (const step of [finished, next, current]) await writeTodo(remote.db, step);
+  await writeTodo(db, { ...finished, project: localProject.id, text: "Keep the local step with the same ID" });
+  const readBoth = () => Promise.all([db, remote.db].map((database) => database.read("SELECT * FROM todos ORDER BY created;")));
+  const before = await readBoth();
+  const { page, click, drain } = await startTasks(db, { ...remote.host, spaces: activeSpace(remoteShop) });
+
+  const clear = `${EARLIER}-action`;
+  assert.equal(control(page(), clear), null, "Clear is hidden until Earlier opens");
+  click(EARLIER);
+  assert.deepEqual(wordsAt(page(), clear), ["Clear"]);
+  click(clear);
+  assert.equal(control(page(), EARLIER), null, "The cleared plan disappears immediately");
+  const undo = "tasks-cleared-action";
+  assert.deepEqual(wordsAt(page(), "tasks-cleared"), ["Cleared 1 earlier plan", "Undo"]);
+  await drain();
+  const [localRows, remoteRows] = before;
+  assert.deepEqual(await readBoth(), [localRows, remoteRows.filter((s) => s.id === current.id)]);
+  assert.ok(control(page(), stepId(current)));
+
+  click(undo);
+  await drain();
+  assert.deepEqual(await readBoth(), before);
+  assert.equal(control(page(), undo), null);
+  assert.equal(texts(planWith(page(), finished.text))[0], finished.by_name);
+});
+
+const clearEarlier = (click) => {
+  click(EARLIER);
+  click(`${EARLIER}-action`);
+};
+const RESTORE_STEPS = "INSERT OR IGNORE INTO todos";
+
+test("Undo restores earlier steps even when pressed before Clear finishes deleting them.", async (t) => {
+  const { db, step } = await shopAgentTodo(t, { by_name: "Packer" });
+  const deletion = Promise.withResolvers();
+  let deleting = false;
+  let restoring;
+  interceptSql(t, db, (sql, execute) => {
+    if (sql.startsWith("DELETE FROM todos")) {
+      deleting = true;
+      return deletion.promise.then(execute);
+    }
+    const result = execute();
+    if (sql.startsWith(RESTORE_STEPS)) restoring = result;
+    return result;
+  });
+  const tasks = await startTasks(db, { spaces: activeSpace(shop) });
+
+  try {
+    clearEarlier(tasks.click);
+    await nextTurn();
+    assert.ok(deleting, "Clear has started, but the DELETE is still waiting");
+    tasks.click("tasks-cleared-action");
+    await nextTurn();
+    await restoring;
+  } finally {
+    deletion.resolve();
+    await tasks.drain();
+  }
+  same(await todoNames(db), [{ id: step.id, by_name: step.by_name }]);
+});
+
+test("Undo keeps the cleared plan for a retry when SQLite refuses to restore it.", async (t) => {
+  const { db, step } = await shopAgentTodo(t, { by_name: "Packer" });
+  const saved = () => db.read("SELECT * FROM todos;");
+  const before = await saved();
+  let refused = false;
+  interceptSql(t, db, (sql, execute) => {
+    if (refused || !sql.startsWith(RESTORE_STEPS)) return execute();
+    refused = true;
+    return execute(`PRAGMA query_only=ON;${sql}`);
+  });
+  const notify = t.mock.fn();
+  const tasks = await startTasks(db, { spaces: activeSpace(shop) }, { notify });
+  const cleared = "tasks-cleared";
+  const undo = `${cleared}-action`;
+
+  clearEarlier(tasks.click);
+  await tasks.drain();
+  tasks.click(undo);
+  const pendingPaints = notify.mock.callCount();
+  await tasks.drain();
+  const notificationAfterFailure = notify.mock.callCount() > pendingPaints;
+  assert.ok(refused, "Undo attempted to write to SQLite");
+  same(await saved(), []);
+  assert.deepEqual(wordsAt(tasks.page(), cleared), ["Undo did not reach the to-do list", "Try again"]);
+
+  tasks.click(undo);
+  await tasks.drain();
+  assert.deepEqual(await saved(), before);
+  assert.equal(control(tasks.page(), cleared), null);
+  assert.equal(texts(planWith(tasks.page(), step.text))[0], step.by_name);
+  assert.ok(notificationAfterFailure, "The failed Undo asks the panel to show Try again");
+});
+
+const shopAndAcme = async (t) => {
+  const { db, id } = await shopKdb(t);
+  return { db, id, other: await saveProject(db, acme) };
+};
+
+test("Tasks shows, per agent, the plans of the agents in a space that has no folder, and of their helpers.", async (t) => {
+  const { db, id, other } = await shopAndAcme(t);
+  const steps = [
+    storedTodo(id, { id: "lead", text: "Plan the release", detail: "Order the work", by: "t1", created: 10 }),
+    storedTodo(id, { id: "helper", text: "Write the tests", detail: "One per fix", by: "t2", created: 20 }),
+    storedTodo(id, { id: "earlier", text: "Earlier work", detail: "From a session that ended", by: "t9", created: 5 }),
+    storedTodo(other.id, { id: "elsewhere", text: "Another project", detail: "Not in this space", by: "t7", created: 30 }),
+    storedTodo(other.id, { id: "lead-elsewhere", text: "Old acme step", detail: "Another project of the same agent", by: "t1", created: 1 }),
+    storedTodo(id, { id: "deep", text: "Check one fix", detail: "A helper's helper", by: "t3", created: 25 }),
+  ];
+  for (const step of steps) await writeTodo(db, step);
+  const { page, click } = await startTasks(db, {
+    spaces: () => [{ id: "fleet", name: "herdr-fleet", folder: "", machine: null, active: true }, { id: "acme", name: "Acme", folder: "", machine: null, active: false }],
+    agents: () => [{ address: "t1", space: "fleet", status: "working" }, { address: "t7", space: "acme", status: "working" }],
+    terminals: () => [
+      { address: "t1", labels: { "fleet.shown": "Lead" } },
+      { address: "t2", parent: "t1", labels: { "fleet.shown": "Tester" } },
+      { address: "t3", parent: "t2", labels: { "fleet.shown": "Checker" } },
+      { address: "t7", labels: { "fleet.shown": "Other" } },
+    ],
+  });
+  const panel = page();
+  for (const step of [steps[0], steps[1], steps[5]]) assert.ok(control(panel, stepId(step)), step.text);
+  for (const step of steps.slice(2, 5)) assert.equal(control(panel, stepId(step)), null, step.text);
+  const words = texts(panel);
+  for (const name of ["Lead", "Tester", "Checker"]) assert.ok(words.includes(name), name);
+  assert.ok(!words.includes("Other"));
+  assert.deepEqual(wordsAt(panel, EARLIER), ["Earlier", "1"]);
+  click(EARLIER);
+  const plan = planWith(page(), steps[2].text);
+  assert.equal(control(page(), stepId(steps[2])), null, "The earlier plan is still folded");
+  click(plan.tag);
+  assert.ok(control(page(), stepId(steps[2])));
+  for (const step of steps.slice(3, 5)) assert.equal(control(page(), stepId(step)), null, step.text);
+});
+
+test("Tasks for a space with a folder leaves out its agents' steps in other projects.", async (t) => {
+  const { db, id, other } = await shopAndAcme(t);
+  const here = storedTodo(id, { id: "here", text: "Shop plan", detail: "In this project", by: "t1", created: 10 });
+  const away = storedTodo(other.id, { id: "away", text: "Old acme step", detail: "Another project", by: "t1", created: 20 });
+  for (const step of [here, away]) await writeTodo(db, step);
+  const { page } = await startTasks(db, {
+    spaces: () => [{ ...shop, id: "shop-space", active: true }],
+    agents: () => [{ address: "t1", space: "shop-space", status: "working" }],
+    terminals: () => [{ address: "t1", labels: { "fleet.shown": "Lead" } }],
+  });
+  assert.ok(control(page(), stepId(here)));
+  assert.equal(control(page(), stepId(away)), null);
+});
+
+test("Tasks shows three later steps, opens and closes the rest, opens a finished step's detail, and keeps that after a remount.", async (t) => {
+  const { db, id } = await shopKdb(t);
+  const step = (key, created, props = {}) => storedTodo(id, { id: key, text: `Step ${key}`, detail: `Why ${key}`, by: terminalId, created, ...props });
+  const steps = [step("a", 1, { started_at: 2 }), step("b", 3), step("c", 4), step("d", 5), step("e", 6), step("f", 7, { done_at: 8 })];
+  for (const s of steps) await writeTodo(db, s);
+  const host = { spaces: activeSpace(shop), terminals: () => [{ address: terminalId, labels: { "fleet.shown": "Lead" } }] };
+  const { view, page, click } = await startTasks(db, host);
+  const more = `tasks-more-:${terminalId}:`;
+  assert.equal(control(page(), stepId(steps[4])), null);
+  assert.deepEqual(wordsAt(page(), more), ["1 more step"]);
+  click(more);
+  assert.ok(control(page(), stepId(steps[4])));
+  assert.deepEqual(wordsAt(page(), more), ["Fewer steps"]);
+  click(more);
+  assert.equal(control(page(), stepId(steps[4])), null);
+  click(more);
+  click(`tasks-done-:${terminalId}:`);
+  click(stepId(steps[5]));
+  assert.ok(wordsAt(page(), stepId(steps[5])).includes("Why f"));
+
+  const again = await startTasks(db, host);
+  again.view.restoreState(view.saveState());
+  assert.ok(control(again.page(), stepId(steps[4])), "More stays open");
+  assert.ok(wordsAt(again.page(), stepId(steps[5])).includes("Why f"), "The opened detail stays open");
+});

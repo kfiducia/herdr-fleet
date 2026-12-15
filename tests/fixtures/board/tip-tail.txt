@@ -1,0 +1,14 @@
+     --dry --build --once > /private/tmp/claude-5
+     01/kf-prsweep/dry-full.log 2>&1; echo "e…
+     (23s)
+     (ctrl+b to run in background)
+
+✶ Razzle-dazzling… (3m 13s · ↓ 7.0k tokens)
+  ⎿  Tip: Use /btw to ask a quick side question
+     without interrupting Claude's current work
+                          1% until auto-compact
+───────────────── Bug PR backlog and auto-merge ─
+❯ 
+─────────────────────────────────────────────────
+  🤖 Opus 5.5 (medium) | 🧠 957,628 (96%) | 💰…
+  ⏸ manual mode on · PR #1

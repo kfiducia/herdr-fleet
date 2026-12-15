@@ -1,0 +1,14 @@
+
+⏺ Running 1 shell command…
+  ⎿  $ git -C ~/github/notebook show origin/dev:automation/pipeline.mjs |
+     sed -n '4418,4446p'
+
+✳ Landing the atlas drafts… (2m 56s · ↓ 9.2k tokens · thinking)
+  ⎿  ✔ Bring 12 atlas drafts up to date with main
+     ◼ Get each atlas draft green, then merge
+
+─────────────────────────────────────────── Bug PR backlog and auto-merge ─
+❯ 
+───────────────────────────────────────────────────────────────────────────
+  🤖 Opus 5.5 (medium) | 🧠 941,500 (94%) | 💰 ($123.45 cc / $12.34 ccus…
+  ⏸ manual mode on · PR #1 · 1 shell

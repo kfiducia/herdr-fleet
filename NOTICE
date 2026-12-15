@@ -1,0 +1,29 @@
+Fleet, a layout for the Herdr app
+Copyright 2026 Kyle Fiducia and Fleet's contributors; portions copyright
+2026 jlopezlira and the others named below.
+
+Fleet is a fork of Kanso (https://github.com/jlopezlira/herdr-kanso,
+Apache License 2.0) and is distributed under the same license. Kyle Fiducia
+modified it: Fleet renamed Kanso's kanso-* mods to fleet-* and changed them
+throughout, so files are not individually marked; file headers name earlier
+authors.
+
+Kanso's notice, adjusted to Fleet's paths:
+
+The fleet-* mods (Kanso's kanso-* mods) are derived from mods shipped with
+Herdr (https://github.com/herdrdev/herdr-app, Apache License 2.0), through the
+0oz-design fork by 0OZ (https://github.com/0OZ/0oz-design) and the
+minimalistic layout by José Gutiérrez (https://github.com/josedugu/minimalistic).
+
+The markdown panel's reviews (md-review and Done), its Escape key and its
+"From this terminal" list come from herdr-md-review by Johannes Hund
+(https://github.com/h0ru5/herdr-md-review, Apache License 2.0).
+
+The Simulator panel's idea came from herdr-sim by Robert Soriano
+(https://github.com/wobsoriano/herdr-sim, MIT License); none of its code
+remains.
+
+The icons in fleet/mods/fleet-chrome/icons and
+markdown-panel/mods/markdown-panel/icons are from Lucide (https://lucide.dev,
+ISC License), except the ensō marks (enso, enso-idle and working). The notice
+is in fleet/mods/fleet-chrome/icons/LICENSE-lucide.txt.

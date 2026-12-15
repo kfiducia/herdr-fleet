@@ -1,0 +1,19 @@
+name: Release candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rc:
+    uses: ./.github/workflows/release.yml
+    secrets: inherit
+    with:
+      kind: rc --prepare
+      branch: develop
+      ref: develop
+      group: develop-release
+      tag: commit
+      options: --verify-tag --prerelease

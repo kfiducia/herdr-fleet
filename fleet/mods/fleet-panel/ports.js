@@ -1,0 +1,592 @@
+import { sizedPage, listBones, heroStack, heroHeading } from "./ui-page.js";
+import { localService, serviceFor, REMOTE_TIMEOUT } from "./platform-host.js";
+import { paths } from "./platform-paths.js";
+import { processApi } from "./platform-processes.js";
+import { portApi } from "./platform-ports.js";
+import { killApi } from "./platform-kill.js";
+import { fileApi } from "./platform-files.js";
+import { div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { exec, hc, panes, terminals, machines, home, run, theme, appHome, readTextFile, shared } from "herdr";
+import { tilde, said } from "./lib.js";
+import { failureBlock, metric, tooltip } from "./kit.js";
+import { dot } from "./ui-dot.js";
+import { aliasText, machineTitle, tryOr } from "./pure.js";
+import { parseProcesses, etimeSecs } from "./procs.js";
+import { STOP_LOOP, systemApi } from "./platform-system.js";
+export { STOP_LOOP };
+import { T, G, OPACITY, tokens } from "./ui.js";
+import { Armed, button, quietLink, iconButton } from "./ui-button.js";
+import { row } from "./ui-row.js";
+import { factList } from "./ui-facts.js";
+import { section } from "./ui-section.js";
+import { segmented } from "./ui-tab.js";
+import { Share, shareRows } from "./share.js";
+import { portsSpec, portsText } from "./ports-card.js";
+import { parsePorts, historyOf, RANGES, activeSeries, portStats, historyLists, size, clock } from "./ports-model.js";
+import { portsMemory } from "./panel-state.js";
+import { Front } from "./front.js";
+import { localAddress, REST_MS } from "./kdb.js";
+import { forwardsOf, forwardFor, freePort, sshTarget, forwardArgs, goneForwards, strayForwards, directUrl, FORWARD_LABEL } from "./forwards.js";
+
+// The guard's files: change the name here if it is installed under another.
+const GUARD = "fleet-guard";
+const PORTS_FILE = `data/${GUARD}/ports.json`;
+const GUARD_FILE = `mods/${GUARD}/guard.mjs`;
+const RUNTIME_FILE = `mods/${GUARD}/runtime.json`;
+const HISTORY_MS = 30_000; // the guard writes once a minute
+const BUSY_MS = 90_000;
+const LIST_ROWS = 12;
+// One detached shell stops them one at a time: $0 node, $1 guard.mjs, then a pid each ("pid:force" for a force stop).
+
+
+const EVERY_MS = 10000;
+export const NO_PANE = "no pane";
+
+// lsof's -F output: each "p" line (pid) and the field lines after it; lines before the first are no one's.
+function byProcess(text) {
+  const lines = String(text ?? "").split("\n");
+  const starts = lines.flatMap((line, i) => (line[0] === "p" ? [i] : []));
+  return starts.map((at, k) => ({ pid: Number(lines[at].slice(1)), fields: lines.slice(at + 1, starts[k + 1] ?? lines.length) }));
+}
+
+// `lsof -F pcn` of the listening sockets: pid -> { pid, command, ports }
+export function parseListen(text) {
+  return new Map(byProcess(text).map(({ pid, fields }) => {
+    const command = fields.filter((line) => line[0] === "c").map((line) => line.slice(1)).at(-1) ?? "";
+    const ports = fields.filter((line) => line[0] === "n").map((line) => Number(line.slice(line.lastIndexOf(":") + 1))).filter(Boolean);
+    return [pid, { pid, command, ports: [...new Set(ports)].toSorted((a, b) => a - b) }];
+  }));
+}
+
+// `lsof -a -d cwd -F pn`: pid -> its working folder.
+export function parseCwds(text) {
+  return new Map(byProcess(text).flatMap(({ pid, fields }) => fields.filter((line) => line[0] === "n").map((line) => [pid, line.slice(1)])));
+}
+
+// `ps -axo pid=,ppid=,etime=,args=`, read as the sidebar reads it (procs.js): pid -> { ppid, secs, args }.
+export const parsePs = (text) => new Map([...parseProcesses(text).byPid].map(([pid, r]) => [pid, { ppid: r.ppid, secs: etimeSecs(r.etime), args: r.command }]));
+
+// The terminal a process runs in: the first ancestor that is a terminal's shell (`shells`: pid -> address), or null; 64 hops at most.
+export function ownerOf(pid, ps, shells) {
+  const up = (p, hops) => (!(p > 1 && hops < 64) ? null : shells.has(p) ? shells.get(p) : up(ps.get(p)?.ppid ?? 0, hops + 1));
+  return up(pid, 0);
+}
+
+// Worth showing: a terminal's, or one under home (not home itself, not ~/Library, where apps keep theirs).
+export function servers(listen, cwds, ps, shells, homeDir) {
+  return [...listen.values()].flatMap((s) => {
+    const cwd = cwds.get(s.pid) ?? null, owner = ownerOf(s.pid, ps, shells);
+    const mine = cwd && !paths.equal(cwd, homeDir) && paths.within(cwd, homeDir) && !paths.within(cwd, paths.join(homeDir, "Library"));
+    if (!owner && !mine) return [];
+    const p = ps.get(s.pid);
+    return [{ pid: s.pid, ports: s.ports, command: s.command, args: p?.args ?? s.command, secs: p?.secs ?? 0, cwd, owner }];
+  }).toSorted((a, b) => Boolean(a.owner) - Boolean(b.owner) || a.ports[0] - b.ports[0]);
+}
+
+export const shortArgs = (args) => {
+  const [cmd, ...rest] = String(args).split(" ");
+  return [paths.basename(cmd), ...rest].join(" ");
+};
+
+export const portKey = (s) => `${s.machine ?? ""}:${s.pid}`;
+const SAME_START_MS = 5000;
+const STOP_WAIT_MS = 45_000;
+export const sameServer = (a, b) => a.pid === b.pid && a.ports.join() === b.ports.join() && Math.abs((a.startedAt ?? 0) - (b.startedAt ?? 0)) <= SAME_START_MS;
+const LONGEST_MS = 10 * 60_000;
+export const backoffMs = (fails) => Math.min(2 ** Math.max(0, fails - 1) * 60_000, LONGEST_MS);
+export function unreadable(error) {
+  const text = String(error?.message ?? error ?? "");
+  const missing = /\b(lsof|ss|ps)\b[^\n]*(?:not found|no such file|not installed)/i.exec(text) ?? /(?:not found|no such file|not installed)[^\n]*\b(lsof|ss|ps)\b/i.exec(text);
+  if (missing) return `${missing[1]} is not installed`;
+  return !text || /unreachable|did not answer|timed out|timeout|refused|offline|no route|was lost|not connected/i.test(text) ? "unreachable" : "its ports can't be read";
+}
+const rowId = (s) => (s.machine ? `${s.machine}-${s.pid}` : String(s.pid));
+const FORWARD_TRIES = 12, FORWARD_STEP_MS = 750; // a forward has 9 s to listen here
+
+const age = (secs) => secs < 3600 ? `${Math.max(1, Math.round(secs / 60))} min` : secs < 86400 ? `${Math.round(secs / 3600)} h` : `${Math.round(secs / 86400)} d`;
+
+export class Ports {
+  constructor() { this.armed = new Armed(); this.share = new Share("fleet-panel"); this.remote = {}; this.homes = {}; this.pids = new Map(); this.forwarding = new Set(); this.heard = {}; this.misses = {}; this.failed = {}; } // Stop asks for a second press
+
+  // What the share card holds: counts and sizes, never a port, folder, project or command.
+  canShare() { return Boolean(this.hist?.data); }
+
+  shareCard() {
+    const data = this.hist.data;
+    return { spec: portsSpec(data), text: portsText(data), name: "ports", title: "Ports" };
+  }
+
+  saveState() { return portsMemory({ range: this.range, tab: this.tab, showAll: this.showAll }); }
+
+  restoreState(state) {
+    const next = portsMemory(state);
+    if (!next) return false;
+    this.keptPorts = next;
+    return true;
+  }
+
+  init(cx) {
+    this.list = null; this.note = null; this.stopping = new Set(); this.forced = new Set(); this.width = 368;
+    this.hist = null; // parsePorts(): { state, data }
+    this.digest = null; // what the history draws, worked out once per read
+    this.histAt = 0; this.range = this.keptPorts?.range ?? "day"; this.tab = this.keptPorts?.tab ?? null; this.showAll = this.keptPorts?.showAll ?? false; this.busy = {};
+    this.front = new Front();
+    this.due = false;
+    this.refresh(cx);
+    cx.timer.every(EVERY_MS, (cx) => this.refresh(cx));
+  }
+
+  async shells(on = null) {
+    const local = terminals().filter((t) => t?.address && localAddress(t.address, on) !== null && t.state !== "dead");
+    for (const address of [...this.pids.keys()]) if (localAddress(address, on) !== null && !local.some((t) => t.address === address)) this.pids.delete(address);
+    const asked = async (t) => {
+      const args = ["get", t.address, "--json"];
+      const r = await (on ? exec("hc", args, { timeout: REMOTE_TIMEOUT }) : hc(args)).catch(() => null);
+      return tryOr(() => (r?.code === 0 ? JSON.parse(r.stdout).pid : null));
+    };
+    const found = await Promise.all(local.map(async (t) => {
+      const pid = t.pid || (this.pids.has(t.address) ? this.pids.get(t.address) : await asked(t));
+      if (!t.pid) this.pids.set(t.address, pid);
+      return pid ? [[Number(pid), t.address]] : [];
+    }));
+    return new Map(found.flat());
+  }
+
+  async homeOf(on) {
+    if (!on) return home();
+    this.homes[on] ??= await (await serviceFor(systemApi, on)).userHome();
+    return this.homes[on];
+  }
+
+  async read(on = null) {
+    const ports = await serviceFor(portApi, on), processes = await serviceFor(processApi, on);
+    const listen = await ports.listen();
+    const [cwd, table, shells, homeDir] = await Promise.all([processes.cwd([...listen.keys()]), processes.list(), this.shells(on), this.homeOf(on)]);
+    if (!on) this.attribution = cwd.state === "unavailable" ? said("Some servers cannot be attributed", "Working directories require a Herdr API on Windows.") : null;
+    const ps = new Map(table.rows.map((r) => [r.pid, { ppid: r.ppid, secs: etimeSecs(r.etime), args: r.command }]));
+    // Here, a forward's ssh listens too: it is shown on its server's row over there, not as a server of this computer.
+    const tunnels = on ? new Set() : new Set(forwardsOf(terminals()).map((f) => f.address));
+    // Every port listening there, before any filter: what decides whether a forward's server is gone.
+    this.heard = { ...this.heard, [on ?? ""]: [...listen.values()].flatMap((s) => s.ports) };
+    const list = servers(listen, cwd.values ?? new Map(), ps, shells, homeDir).filter((s) => !tunnels.has(s.owner));
+    const now = Date.now();
+    return list.map((s) => {
+      const h = on ? null : historyOf(s, this.hist?.data, now);
+      return {
+        ...s, cwdReason: cwd.reason ?? null,
+        ...(on ? { machine: on, startedAt: now - s.secs * 1000 } : {}),
+        // One asked to stop that is still here gets a force stop next.
+        ...(this.forced?.has(portKey({ machine: on, pid: s.pid })) ? { force: true } : {}),
+        ...(h ? { mb: h.mb, startedAt: h.startedAt, project: h.project } : {}),
+      };
+    });
+  }
+
+  /** Read ports.json: a file read, no process. */
+  async readHistory() {
+    const text = await readTextFile(paths.join(appHome(), PORTS_FILE)).catch(() => null);
+    const now = Date.now();
+    const hist = parsePorts(text, now);
+    this.hist = hist;
+    this.histAt = now;
+    this.digest = hist.data ? {
+      series: Object.fromEntries(RANGES.map((r) => [r.key, activeSeries(hist.data, r.key, now)])),
+      stats: portStats(hist.data, now),
+      lists: historyLists(hist.data, now),
+    } : null;
+    if (this.busy.install && (hist.state === "ok" || now - this.busy.install > BUSY_MS)) this.idle();
+  }
+
+  pictureTask(work) { return (cx) => work(cx, this.picture()); }
+
+  refresh(cx, { history = false, then = null, now = false } = {}) {
+    if (this.front.rests(this.list !== null || this.reading)) return;
+    const back = this.front.woke();
+    this.readRemotes(cx, now);
+    if (this.reading) { this.due = this.due || back; if (then) cx.timer.after(1000, (cx) => this.refresh(cx, { history, then })); return; }
+    this.reading = true;
+    cx.spawn(this.pictureTask(async (cx, before) => {
+      try {
+        if (history || Date.now() - this.histAt >= HISTORY_MS) await this.readHistory();
+        this.list = await this.read(); this.note = this.attribution;
+      } catch (e) { this.note = said("Can't read the ports", e?.message ?? e); this.list = this.list ?? []; }
+      finally {
+        this.reading = false; then?.();
+        if (this.picture() !== before) cx.notify();
+        if (this.due) { this.due = false; this.refresh(cx); }
+      }
+    }));
+  }
+
+  readRemotes(cx, now = false) {
+    const listed = machines().filter((m) => m?.name), at = Date.now();
+    this.remote = Object.fromEntries(Object.entries(this.remote).filter(([name]) => listed.some((m) => m.name === name)));
+    // A forward to a computer no longer listed has no row and no Stop: it ends here.
+    this.endMissed(strayForwards(forwardsOf(terminals()), listed.map((m) => m.name)), []);
+    for (const { name } of listed.filter((m) => m.layout === "ready")) {
+      const r = this.remote[name] ?? { list: null, why: null, fails: 0, next: 0 };
+      // A read lost by the host frees its computer after the longest wait.
+      if (r.reading && at - r.reading < LONGEST_MS) continue;
+      if (!now && at < r.next) continue;
+      this.remote = { ...this.remote, [name]: { ...r, reading: at } };
+      cx.spawn(this.pictureTask(async (cx, before) => {
+        const was = this.remote[name], fails = now ? 0 : was.fails;
+        const next = await this.read(name).then(
+          (list) => ({ list, why: null, fails: 0, next: Date.now() + REST_MS }),
+          (e) => ({ list: null, why: unreadable(e), fails: fails + 1, next: Date.now() + backoffMs(fails + 1) }));
+        this.remote = { ...this.remote, [name]: { ...next, said: next.list ? null : this.remote[name]?.said ?? null, reading: 0 } };
+        // A forward whose port no longer listens over there ends with it: only on reads that answered, and only on the second
+        // in a row, so a hot restart of its server or one slow lookup ends nothing.
+        if (next.list) {
+          const mine = forwardsOf(terminals()).filter((f) => f.machine === name);
+          this.endMissed(goneForwards(mine, name, this.heard[name] ?? []), mine);
+        }
+        if (this.picture() !== before) cx.notify();
+      }));
+    }
+  }
+
+  picture() {
+    const remote = Object.entries(this.remote ?? {}).map(([name, r]) => [name, r.list, r.why, r.said]);
+    const forwards = forwardsOf(terminals()).map((f) => `${f.machine}:${f.remote}:${f.local}`);
+    return JSON.stringify([this.list, this.note, this.digest, [...(this.stopping ?? [])], remote, forwards, [...(this.forwarding ?? [])], Object.keys(this.failed ?? {})]);
+  }
+
+  async guardReady() {
+    if (!this.hist?.data || !localService(systemApi).memoryGuardAvailable) return false;
+    if (this.guardFile === undefined) this.guardFile = await localService(fileApi).test(paths.join(appHome(), GUARD_FILE)).catch(() => false);
+    return this.guardFile;
+  }
+
+  async node() {
+    if (this.nodeBin) return this.nodeBin;
+    const raw = await readTextFile(paths.join(appHome(), RUNTIME_FILE)).catch(() => null);
+    const v = tryOr(() => JSON.parse(raw ?? "{}")?.node);
+    const node = typeof v === "string" && v.trim() ? v.trim() : "node";
+    this.nodeBin = node;
+    return node;
+  }
+
+  // Through the guard when installed (it measures what stopping gives back); without it, the signal directly.
+  stop(items, cx) {
+    if (items[0]?.machine) { this.stopOn(items[0].machine, items, cx); return; }
+    this.stopping = new Set([...this.stopping, ...items.map(portKey)]);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const viaGuard = await this.guardReady();
+      if (viaGuard) {
+        // pid@start: the guard stops it only if that pid is still the process this row showed.
+        const args = items.map((s) => `${s.pid}@${Math.round(Date.now() - (s.secs ?? 0) * 1000)}${s.force ? ":force" : ""}`);
+        await localService(systemApi).guardStop(await this.node(), paths.join(appHome(), GUARD_FILE), args).catch(() => null);
+      } else {
+        for (const s of items) await localService(killApi).stop(s.pid, { force: s.force }).catch(() => null);
+      }
+      this.forced = new Set([...this.forced, ...items.map(portKey)]);
+      await cx.sleep(1500);
+      try { this.list = await this.read(); } catch { /* the timer reads again */ }
+      const settled = (gone) => { this.stopping = new Set([...this.stopping].filter((key) => !gone.some((s) => portKey(s) === key))); };
+      const done = () => settled(items);
+      if (!viaGuard) done();
+      else {
+        // The guard takes a moment per server: the rest show "Stopping…" until it has written.
+        settled(items.filter((s) => !this.list.some((x) => x.pid === s.pid)));
+        cx.timer.after(4000, (cx) => this.refresh(cx, { history: true, then: done }));
+        cx.timer.after(10_000, (cx) => this.refresh(cx, { history: true }));
+      }
+      cx.notify();
+    });
+  }
+
+  stopOn(machine, items, cx, since = Date.now()) {
+    const settle = (line) => {
+      this.remote = { ...this.remote, [machine]: { ...this.remote[machine], said: line } };
+      this.stopping = new Set([...this.stopping].filter((key) => !items.some((s) => portKey(s) === key)));
+      cx.notify();
+    };
+    this.stopping = new Set([...this.stopping, ...items.map(portKey)]);
+    if (this.remote[machine]?.reading) {
+      if (Date.now() - since >= STOP_WAIT_MS) settle("not stopped, it is still being read");
+      else { cx.notify(); cx.timer.after(1000, (cx) => this.stopOn(machine, items, cx, since)); }
+      return;
+    }
+    this.remote = { ...this.remote, [machine]: { ...this.remote[machine], reading: Date.now(), said: null } };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const keep = (list) => { if (list) this.remote = { ...this.remote, [machine]: { ...this.remote[machine], list, why: null } }; };
+      const asked = await this.read(machine).then((list) => ({ list }), (e) => ({ list: null, failed: unreadable(e) }));
+      const fresh = asked.list, failed = asked.failed;
+      keep(fresh);
+      const still = items.filter((s) => fresh?.some((x) => sameServer(s, x)));
+      if (still.length) {
+        const kill = await serviceFor(killApi, machine).catch(() => null);
+        for (const s of still) await kill?.stop(s.pid, { force: s.force }).catch(() => null);
+        this.forced = new Set([...this.forced, ...still.map(portKey)]);
+        await cx.sleep(1500);
+        keep(await this.read(machine).catch(() => null));
+      }
+      this.remote = { ...this.remote, [machine]: { ...this.remote[machine], reading: 0 } };
+      settle(failed ? `not stopped, ${failed}` : still.length < items.length ? "not stopped, that server is gone" : null);
+    });
+  }
+
+  // `missing` forwards were not found once more: the second miss in a row ends one. `checked` ones found again start over.
+  endMissed(missing, checked) {
+    const seen = new Set(checked.map((f) => f.address)), gone = new Set(missing.map((f) => f.address));
+    const alive = new Set(forwardsOf(terminals()).map((f) => f.address));
+    const counts = Object.fromEntries(Object.entries(this.misses).filter(([a]) => alive.has(a) && (!seen.has(a) || gone.has(a))));
+    const next = Object.fromEntries(missing.map((f) => [f.address, (counts[f.address] ?? 0) + 1]));
+    this.misses = { ...Object.fromEntries(Object.entries(counts).filter(([a]) => !gone.has(a))), ...Object.fromEntries(Object.entries(next).filter(([, n]) => n < 2)) };
+    for (const [address] of Object.entries(next).filter(([, n]) => n >= 2)) run("terminal.kill", { terminal: address });
+  }
+
+  // Here: its own localhost. Over there: through a forward to this computer's localhost, started on the first open.
+  openPort(s, cx) {
+    if (!s.machine) { cx.open_url(`http://localhost:${s.ports[0]}`); return; }
+    const running = forwardFor(forwardsOf(terminals()), s.machine, s.ports[0]);
+    if (running) { cx.open_url(`http://localhost:${running.local}`); return; }
+    this.forward(s, cx);
+  }
+
+  forward(s, cx) {
+    const machine = s.machine, remote = s.ports[0], key = `${machine}:${remote}`;
+    if (this.forwarding.has(key)) return;
+    this.forwarding = new Set([...this.forwarding, key]);
+    const say = (line) => { this.remote = { ...this.remote, [machine]: { ...this.remote[machine], said: line } }; };
+    // A failed forward leaves the row a direct open of that computer's address, for a server listening beyond its localhost.
+    const fail = (line, direct) => { say(`:${remote} not forwarded, ${line}`); this.failed = { ...this.failed, [key]: direct }; };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const listed = await hc(["machine", "ls", "--json"]).catch(() => null);
+        const target = sshTarget(listed?.code === 0 ? listed.stdout : null, machine);
+        const direct = directUrl(target, remote);
+        const ports = await serviceFor(portApi);
+        // What listens here now, not as of the last read.
+        const here = await ports.listen().catch(() => null);
+        if (!here) { fail("this computer's ports could not be read", direct); return; }
+        const busy = new Set([...[...here.values()].flatMap((p) => p.ports), ...forwardsOf(terminals()).map((f) => f.local)]);
+        const local = freePort(remote, busy);
+        const args = forwardArgs(machine, target, remote, local);
+        if (!args) { fail(local ? `no way to reach ${machine}` : "no free port here", direct); return; }
+        const started = await hc(args).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+        if (started?.code !== 0) { fail(String(started?.stderr ?? "").trim() || "it did not start", direct); return; }
+        const label = `${machine}:${remote}:${local}`;
+        const tunnel = () => terminals().find((t) => t.labels?.[FORWARD_LABEL] === label && t.state !== "dead") ?? null;
+        // "up", "ended" (ssh gone once the list showed it: it cannot bind here, ExitOnForwardFailure, or was refused there),
+        // or, out of tries, "slow" (its terminal still there) or "never" (the list never showed it).
+        const wait = async (left, seen) => {
+          if (!left) return seen ? "slow" : "never";
+          await cx.sleep(FORWARD_STEP_MS);
+          const t = tunnel();
+          if (!t) return seen ? "ended" : wait(left - 1, false);
+          const now = await ports.listen().catch(() => new Map());
+          // Listening by that ssh: its pid when Herdr gives one, else the port with its terminal still there.
+          return [...now.values()].some((p) => p.ports.includes(local) && (!t.pid || p.pid === t.pid)) ? "up" : wait(left - 1, true);
+        };
+        const how = await wait(FORWARD_TRIES, false);
+        if (how === "up") {
+          this.failed = Object.fromEntries(Object.entries(this.failed).filter(([k]) => k !== key));
+          say(null);
+          cx.open_url(`http://localhost:${local}`);
+          return;
+        }
+        const t = tunnel();
+        if (t) run("terminal.kill", { terminal: t.address });
+        fail(how === "ended" ? `ssh ended: :${local} here is taken, or ${machine} refused it`
+          : how === "slow" ? `ssh to ${machine} did not connect in ${(FORWARD_TRIES * FORWARD_STEP_MS) / 1000} s` : "it did not start", direct);
+      } finally {
+        this.forwarding = new Set([...this.forwarding].filter((k) => k !== key));
+        cx.notify();
+      }
+    });
+  }
+
+  // The terminal leaves the list once the kill lands: the row is drawn again then, not at the next read.
+  stopForward(f, cx) {
+    run("terminal.kill", { terminal: f.address });
+    cx.notify();
+    cx.timer.after(1000, (cx) => cx.notify());
+  }
+
+  turnOn(cx) {
+    if (!localService(systemApi).memoryGuardAvailable) { this.note = said(localService(systemApi).memoryGuardReason); cx.notify(); return; }
+    if (this.busy.install && Date.now() - this.busy.install < BUSY_MS) return;
+    this.busy = { ...this.busy, install: Date.now() };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await localService(systemApi).guardRun(await this.node(), paths.join(appHome(), GUARD_FILE), ["install"], appHome()).catch(() => { this.idle(); });
+      this.guardFile = undefined;
+      for (const ms of [3000, 8000, 20_000]) cx.timer.after(ms, (cx) => this.refresh(cx, { history: true }));
+      cx.notify();
+    });
+  }
+
+  idle() {
+    const { install: _install, ...rest } = this.busy;
+    this.busy = rest;
+  }
+
+  paneOf(address) {
+    const p = panes().find((q) => q.terminal === address);
+    const given = terminals().find((t) => t.address === address)?.labels?.["fleet.name"];
+    return { pane: p, name: given || p?.program?.name || p?.title || address };
+  }
+
+  // The server's ports, then where it runs; its command, folder and age under them, and its actions last.
+  row(s, c) {
+    const busy = this.stopping.has(portKey(s)), id = rowId(s);
+    const owner = s.owner ? this.paneOf(s.owner) : null;
+    const since = s.startedAt ?? Date.now() - s.secs * 1000;
+    const stop = this.armed.verb(busy ? "Stopping…" : s.force ? "Force stop" : "Stop", s.force ? "force stop" : "stop",
+      `stop:${id}`, (cx) => this.stop([s], cx), { disabled: busy });
+    // Another computer's server opens here through a forward to this computer's localhost.
+    const fwd = s.machine ? forwardFor(forwardsOf(terminals()), s.machine, s.ports[0]) : null;
+    const opening = s.machine && this.forwarding.has(`${s.machine}:${s.ports[0]}`);
+    const open = opening ? "Forwarding…" : s.machine && !fwd ? "Forward and open here" : "Open in the browser";
+    return row(`pt-${id}`, c, {
+      name: s.ports.map((p) => `:${p}`).join(" "),
+      detail: owner ? `In ${owner.name}` : { text: NO_PANE, tone: "working" },
+      meta: fwd ? `here on :${fwd.local}` : typeof s.mb === "number" ? size(s.mb) : null,
+      second: [shortArgs(s.args), s.cwd ? tilde(s.cwd) : s.project || s.cwdReason, { text: age(s.secs), tip: `Since ${clock(since)}` }],
+      verbs: [
+        { label: open, onClick: (cx) => this.openPort(s, cx), color: c.text, disabled: opening },
+        fwd ? { label: "Stop forwarding", onClick: (cx) => this.stopForward(fwd, cx) } : null,
+        !fwd && this.failed[`${s.machine}:${s.ports[0]}`] ? { label: "Open directly", onClick: (cx) => cx.open_url(this.failed[`${s.machine}:${s.ports[0]}`]) } : null,
+        owner?.pane ? { label: "Go to its pane", onClick: () => run("pane.focus", { terminal: s.owner }) } : null,
+        stop,
+      ].filter(Boolean),
+      pending: busy,
+    });
+  }
+
+  hero(c, list, narrow) {
+    const loose = list.filter((s) => !s.owner);
+    const here = aliasText(shared("fleet.alias"), "");
+    const held = list.reduce((t, s) => t + (typeof s.mb === "number" ? s.mb : 0), 0);
+    const st = this.digest?.stats;
+    const stats = [
+      { value: String(loose.length), unit: NO_PANE },
+      held > 0 ? { value: size(held), unit: "held now" } : null,
+      st ? { value: String(st.openedToday), unit: "opened today" } : null,
+      st ? { value: String(st.stopped), unit: st.since ? `stopped by you since ${clock(st.since)}` : "stopped by you" } : null,
+      st && st.freedMB > 0 ? { value: size(st.freedMB), unit: st.since ? `given back since ${clock(st.since)}` : "given back" } : null,
+    ].filter(Boolean);
+    return heroStack(heroHeading()
+        .child(div().text_size(T.title).text_color(c.muted).child(here ? `Listening on ${machineTitle("", "", here)}` : "Listening on this computer"))
+        .child(metric({ value: String(list.length), unit: list.length === 1 ? "server" : "servers", facts: factList(stats) })("pt-metric", c)))
+      .when(loose.length > 0, (el) => el.child(h_flex().gap(G.lg).items_center().flex_wrap()
+        .child(this.armed.button("pt-stop-all", `Stop ${loose.length} ${NO_PANE}`, `stop ${loose.length}`, "all", (cx) => this.stop(loose, cx), c))
+        .child(div().text_size(T.body).text_color(c.dim).child("The ones in a pane stay."))));
+  }
+
+  remoteSections(c) {
+    const alias = shared("fleet.alias");
+    return machines().filter((m) => m?.name).flatMap((m) => {
+      const r = this.remote?.[m.name], title = machineTitle(m.name, "", aliasText(alias, m.name));
+      const why = m.layout === "unavailable" ? "unreachable" : r?.why;
+      if (why) return [div().w_full().truncate().text_size(T.body).text_color(c.blocked).child(`${title} · ${why}`)];
+      if (!r?.list?.length) return r?.said ? [div().w_full().truncate().text_size(T.body).text_color(c.blocked).child(`${title} · ${r.said}`)] : [];
+      return [v_flex().w_full().gap(G.hair)
+        .child(section(c, title, String(r.list.length)))
+        .when(Boolean(r.said), (el) => el.child(div().w_full().truncate().text_size(T.body).text_color(c.blocked).child(`${title} · ${r.said}`)))
+        .children(r.list.map((s) => this.row(s, c)))];
+    });
+  }
+
+  guardOff(c) {
+    const state = this.hist?.state, busy = Boolean(this.busy.install);
+    const at = this.hist?.data?.at;
+    return h_flex().w_full().gap(G.lg).items_center().flex_wrap()
+      .child(div().text_size(T.body).text_color(state === "stale" ? c.red : c.dim)
+        .child(state === "stale" ? `History stopped at ${clock(at)}` : state === "bad" ? "History unreadable" : "No history"))
+      .child(quietLink("pt-guard-on", busy ? "Turning on…" : "Turn on the guard", (cx) => this.turnOn(cx), c, { color: c.text, disabled: busy }));
+  }
+
+  chart(c) {
+    const series = this.digest?.series?.[this.range];
+    const height = 72;
+    const anyLoose = (series?.bars ?? []).some((b) => b.loose > 0);
+    return v_flex().w_full().gap(G.sm)
+      .child(h_flex().w_full().items_center().justify_between().gap(G.md).pb(G.xs)
+        .child(segmented("pt-range", RANGES.map((r) => ({ key: r.key, label: r.label })), this.range, (key, cx) => { this.range = key; cx.notify(); }, c))
+        .child(div().text_size(T.body).text_color(c.dim).child(series && !series.empty ? `peak ${series.peak} at once` : "")))
+      .child(h_flex().w_full().h(height + 18).items_end()
+        .children((series?.bars ?? []).map((bar) => {
+          const total = bar.empty ? 1 : Math.max(2, Math.round(bar.ratio * height));
+          const looseH = bar.loose ? Math.min(total, Math.max(2, Math.round(bar.looseRatio * height))) : 0;
+          return v_flex().flex_1().min_w(0).h(height + 18).items_center().justify_end().gap(G.xs).tooltip(tooltip({ label: bar.tip }))
+            .when(Boolean(bar.mark), (el) => el.child(div().text_size(T.micro).text_color(c.text).whitespace_nowrap().child(bar.value)))
+            .child(v_flex().w(bar.mark ? 3 : 2).flex_none()
+              .when(total - looseH > 0, (el) => el.child(div().w_full().h(total - looseH).rounded_t(1)
+                .bg(bar.mark ? c.accent : bar.empty ? c.border : c.muted).opacity(bar.mark || bar.empty ? 1 : OPACITY.quiet)))
+              .when(looseH > 0, (el) => el.child(div().w_full().h(looseH).when(total === looseH, (d) => d.rounded_t(1)).bg(c.yellow))));
+        })))
+      .child(h_flex().w_full().justify_between().items_center()
+        .child(div().text_size(T.micro).text_color(c.dim).child(series?.first ?? ""))
+        .child(h_flex().gap(G.xs).items_center()
+          .child(div().text_size(T.micro).text_color(c.dim).child("Servers"))
+          .when(anyLoose, (el) => el.child(dot(c, c.yellow).ml(G.sm)).child(div().text_size(T.micro).text_color(c.dim).child(NO_PANE))))
+        .child(div().text_size(T.micro).text_color(c.dim).child(series?.last ?? "")));
+  }
+
+  history(c) {
+    const lists = this.digest?.lists;
+    const tabs = [
+      lists?.opened.length ? { key: "opened", label: "Opened today", rows: lists.opened } : null,
+      lists?.ended.length ? { key: "ended", label: "Recently ended", rows: lists.ended } : null,
+    ].filter(Boolean);
+    if (!tabs.length) return null;
+    const tab = tabs.find((t) => t.key === this.tab) ?? tabs[0];
+    const open = this.showAll || tab.rows.length <= LIST_ROWS;
+    const shown = open ? tab.rows : tab.rows.slice(0, LIST_ROWS);
+    const head = tabs.length > 1
+      ? h_flex().w_full().items_center().justify_between().gap(G.md).pb(G.sm)
+        .child(segmented("pt-list", tabs.map((t) => ({ key: t.key, label: t.label })), tab.key, (key, cx) => { this.tab = key; this.showAll = false; cx.notify(); }, c))
+        .child(div().text_size(T.body).text_color(c.dim).child(String(tab.rows.length)))
+      : section(c, tab.label, String(tab.rows.length));
+    return v_flex().w_full()
+      .child(head)
+      .children(shown.map((r) => h_flex().w_full().items_center().gap(G.md).py(G.sm).border_t(1).border_color(c.border)
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(div().w_full().truncate().text_size(T.card).text_color(c.text).child(r.name))
+          .child(h_flex().w_full().flex_wrap().gap_x(G.md)
+            .children([r.ports, r.opened, r.ran].filter(Boolean).map((part) => div().text_size(T.micro).text_color(c.dim).whitespace_nowrap().child(part)))
+            .when(Boolean(r.how), (el) => el.child(div().text_size(T.micro).text_color(r.loose ? c.yellow : c.dim).whitespace_nowrap().child(r.how)))))
+        .child(div().flex_none().text_size(T.title).font_light().text_color(c.text).whitespace_nowrap().tooltip(tooltip({ label: "Its largest" })).child(r.peak))))
+      .when(tab.rows.length > LIST_ROWS, (el) => el.child(h_flex().pt(G.sm)
+        .child(quietLink("pt-more", this.showAll ? "Show fewer" : `Show ${tab.rows.length - LIST_ROWS} more`, (cx) => { this.showAll = !this.showAll; cx.notify(); }, c))));
+  }
+
+  skeleton(c) { return listBones(c); }
+
+  render(cx) {
+    this.front?.wake(cx, (wakeCx) => this.refresh(wakeCx));
+    const c = tokens(theme()), narrow = (this.width || 368) < 560;
+    const list = this.list ?? [];
+    const state = this.hist?.state;
+    const header = h_flex().w_full().items_center().justify_between().gap(G.md)
+      .child(div().text_size(narrow ? 17 : 20).text_color(c.text).child("Ports"))
+      .child(h_flex().gap(G.xs).items_center()
+        .when(this.canShare(), (el) => el.child(iconButton("pt-share", "share", "Share", (cx) => this.share.toggle(cx), c, { active: this.share.open })))
+        .child(iconButton("pt-refresh", "refresh-cw", "Read again", (cx) => this.refresh(cx, { history: true, now: true }), c, { spin: this.reading })));
+    const history = this.history(c);
+    const others = this.list === null ? [] : this.remoteSections(c);
+    const body = this.list === null
+      ? this.skeleton(c)
+      : v_flex().w_full().gap(narrow ? 32 : 44)
+        .child(this.hero(c, list, narrow))
+        .when(state !== undefined && state !== "ok", (el) => el.child(this.guardOff(c)))
+        .when(Boolean(this.digest), (el) => el.child(v_flex().w_full().opacity(state === "stale" ? OPACITY.away : 1).child(this.chart(c))))
+        .when(list.length > 0, (el) => el.child(v_flex().w_full().gap(G.hair)
+          .child(section(c, others.length ? machineTitle("", "", aliasText(shared("fleet.alias"), "")) : "Running", ""))
+          .children(list.map((s) => this.row(s, c)))))
+        .children(others)
+        .when(Boolean(history), (el) => el.child(v_flex().w_full().opacity(state === "stale" ? OPACITY.away : 1).child(history)));
+    return sizedPage.call(this, v_flex().id("fleet-ports").size_full().min_h(0).bg(c.canvas).text_color(c.text).overflow_y_scrollbar(), narrow, (column) => column
+          .child(header)
+          .children(shareRows(this, c, "Only counts and sizes: no ports, folders, projects or commands. The post opens with the image in it."))
+          .child(body)
+          .when(Boolean(this.note), (el) => el.child(failureBlock(this.note)("pt-note", c))));
+  }
+}

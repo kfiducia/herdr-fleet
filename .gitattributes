@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# The private threat models stay out of release archives (git archive, GitHub tag tarballs).
+docs/threat-models/ export-ignore

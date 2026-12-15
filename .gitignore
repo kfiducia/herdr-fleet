@@ -1,0 +1,11 @@
+# Benchmark runs: raw samples, screenshots and the generated report
+benchmarks/results/
+# Written by `herdr-app check` into the mod folders it checks
+fleet/mods/*/gpui-kit.d.ts
+fleet/mods/*/jsconfig.json
+*/mods/*/gpui-kit.d.ts
+*/mods/*/jsconfig.json
+node_modules
+.DS_Store
+site/CHANGELOG.md
+

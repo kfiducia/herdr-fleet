@@ -1,0 +1,34 @@
+name: Checks
+description: Fleet's pre-PR checks and tests on one runner, after the checkout (ci.yml's platform and windows jobs).
+# TEST_SHARD in the job's env (as 1/3) runs one shard of the tests; unset, all of them.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/node
+      with:
+        cache: npm
+    - name: Packages the scripts and tests import
+      shell: bash
+      run: npm ci --ignore-scripts
+    - name: Pre-PR checks (version, shared files, built files, repeated code)
+      shell: bash
+      env:
+        FLEET_BRANCH: ${{ github.ref_name }}
+      run: npm run pre-pr -- --checks-only
+    - name: sqlite3 on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y -qq sqlite3)
+    - name: sqlite3 on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        if (-not (Get-Command sqlite3 -ErrorAction SilentlyContinue)) {
+          choco install sqlite --version 3.54.1 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The tests start sqlite3 hundreds of times: the real one, not Chocolatey's shim in front of it.
+          Add-Content $env:GITHUB_PATH "$env:ChocolateyInstall\lib\SQLite\tools"
+        }
+    - name: Tests
+      shell: bash
+      run: npm test ${TEST_SHARD:+-- --test-shard=$TEST_SHARD}

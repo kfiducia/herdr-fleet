@@ -1,0 +1,75 @@
+name: CI
+
+# A push to develop publishes vX.Y.Z-beta.N once Linux and macOS pass, when
+# what fleet installs changed since the last beta of that version or the newest stable tag.
+# A push to main publishes vX.Y.Z the same way: only after Linux and macOS pass.
+# Pull requests are not run here: run the checks in CONTRIBUTING.md locally before opening one.
+on:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+# Runners: the owner's self-hosted Linux and macOS runners, named by the repo variables LINUX_RUNNER and
+# MAC_RUNNER; unset, GitHub-hosted. Windows has no runner of ours: it runs GitHub-hosted in its own job that no
+# other job needs, so a failed or refused Windows run reports without blocking a release.
+jobs:
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}", "${{ vars.MAC_RUNNER || 'macos-latest' }}"]
+    runs-on: ${{ matrix.os }}
+    # Self-hosted runners may give a job fewer cores than GitHub's 4, so the tests can take longer.
+    timeout-minutes: 45
+    steps: &checks
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: ./.github/actions/checks
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Process starts are slow on Windows: its tests run in three shards, each on its own runner.
+        shard: ["1/3", "2/3", "3/3"]
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    env:
+      TEST_SHARD: ${{ matrix.shard }}
+    steps: *checks
+  test:
+    needs: platform
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    steps:
+      - name: All platforms passed
+        env:
+          RESULT: ${{ needs.platform.result }}
+        run: test "$RESULT" = success
+  beta:
+    needs: platform
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/release.yml
+    with:
+      kind: beta
+      branch: develop
+      group: develop-release
+      tag: archive
+      options: --verify-tag --prerelease
+    secrets: inherit
+    permissions:
+      contents: write
+  stable:
+    needs: platform
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/release.yml
+    with:
+      kind: stable
+      branch: main
+      group: release
+    secrets: inherit
+    permissions:
+      contents: write
