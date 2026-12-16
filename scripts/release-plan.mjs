@@ -121,7 +121,7 @@ export function planRelease({ kind, branch, version, changelog, tags, installedC
   }
 }
 
-export const REPORT_LINE = "Report a problem: https://github.com/jlopezlira/herdr-kanso/issues/new?template=bug.yml";
+export const REPORT_LINE = "Report a problem: https://github.com/kfiducia/herdr-fleet/issues/new?template=bug_report.yml";
 
 export function releaseNotes({ kind, version, changelog }) {
   const section = parseChangelog(changelog).sections.find((s) => s.version === (kind === "beta" ? UNRELEASED : version));
