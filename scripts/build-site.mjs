@@ -15,7 +15,7 @@ const generated = (name) => `<!-- Generated from ${SOURCES}${name} by npm run bu
 const PIECES = {
   pages: ['<a href="changelog.html">Changelog</a>'],
   install: [
-    "<code data-copy-text>add herdr.dev/layouts/jlopezlira/herdr-kanso--kanso</code>",
+    "<code data-copy-text>git clone https://github.com/kfiducia/herdr-fleet &amp;&amp; sh herdr-fleet/scripts/local-install.sh</code>",
     '<button type="button" data-copy><span data-copy-label>Copy</span></button>',
   ],
 };
@@ -42,7 +42,7 @@ const FOOTER = `<footer class="foot">
       <a href="privacy.html">Privacy</a>
       <a href="terms.html">Terms</a>
       <a href="use.html">Use policy</a>
-      <a href="https://github.com/jlopezlira/herdr-kanso">GitHub</a>
+      <a href="https://github.com/kfiducia/herdr-fleet">GitHub</a>
     </nav>
   </div>
 </footer>

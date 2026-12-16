@@ -32,5 +32,5 @@
   fetch("CHANGELOG.md", { cache: "no-store" })
     .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
     .then(function (t) { box.innerHTML = render(t); if (location.hash) { var el = document.getElementById(location.hash.slice(1)); if (el) el.scrollIntoView(); } })
-    .catch(function () { box.innerHTML = '<p>Read it on <a href="https://github.com/jlopezlira/herdr-kanso/blob/main/CHANGELOG.md">GitHub</a>.</p>'; });
+    .catch(function () { box.innerHTML = '<p>Read it on <a href="https://github.com/kfiducia/herdr-fleet/blob/main/CHANGELOG.md">GitHub</a>.</p>'; });
 })();
