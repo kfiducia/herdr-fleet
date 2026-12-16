@@ -11,8 +11,8 @@ test("The repository's own versioning passes", async () => {
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   const { version } = JSON.parse(await readFile(new URL("../fleet/mods/fleet-chrome/version.json", import.meta.url), "utf8"));
   // Its version as the newest tag: technical debt waiting under Unreleased is then in order (npm run check:version reads the real tags).
-  assert.deepEqual(check({ version, changelog, tags: ["1.0.0", version], installedChangedSince: () => false }), []);
-  assert.equal(parseChangelog(changelog).sections.at(-1).version, "1.0.0", "history down to the first release");
+  assert.deepEqual(check({ version, changelog, tags: ["5.0.0", version], installedChangedSince: () => false }), []);
+  assert.equal(parseChangelog(changelog).sections.at(-1).version, "5.0.0", "history down to the first public release");
 });
 
 test("Each release is the exact semantic successor of the one before", () => {
