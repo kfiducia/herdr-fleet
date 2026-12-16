@@ -52,7 +52,7 @@
   };
   var key = "fleet-stars";
   try { var cached = JSON.parse(localStorage.getItem(key) || "null"); if (cached) show(cached.n); } catch (e) {}
-  fetch("https://api.github.com/repos/jlopezlira/herdr-kanso", { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" })
+  fetch("https://api.github.com/repos/kfiducia/herdr-fleet", { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (repo) {
       if (!repo) return;
