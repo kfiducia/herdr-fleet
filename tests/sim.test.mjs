@@ -159,6 +159,14 @@ test("Simulator availability is simctl or adb on this computer", async () => {
   for (const tools of [{ ios: true }, { adb: "/sdk/adb" }, { ios: true, adb: "/sdk/adb" }]) assert.equal(available(tools), true);
 });
 
+// How the shell answers the probe's "is this binary here?": a 0 for each path
+// this computer has, a 1 for every other path, and the ordinary environment
+// answer for the `sh` call that is not about a binary at all.
+const toolsHere = (paths) => (_sh, args) => (args[2] === "_" && !paths.includes(args.at(-1)) ? failure("") : good("\n\n\n"));
+
+// Every binary a lookup asked the shell about, in the order it asked.
+const askedOf = (commands) => commands.filter(([, args]) => args?.[2] === "_").map(([, args]) => args.at(-1));
+
 const probing = async (host) => {
   const store = {}, timers = [], pending = [];
   const { Tabs } = await loadTabs({ shared: (key) => store[key], setShared: (key, value) => { store[key] = value; }, home: () => "/home/me", window: () => ({ platform: "macos" }), ...host });
@@ -172,7 +180,7 @@ test("Tab availability probes once per panel-list rebuild; a missed deadline is 
   const commands = [];
   const { promise: answer, resolve: settle } = Promise.withResolvers();
   const { tabs, store, timers, pending, cx, door } = await probing({
-    exists: async (path) => path === SIMCTL, exec: async (cmd) => { commands.push(cmd); return cmd === "xcode-select" ? answer : good("\n\n\n"); },
+    exec: async (cmd, args) => { commands.push(cmd); return cmd === "xcode-select" ? answer : toolsHere([SIMCTL])(cmd, args); },
   });
   tabs.probeSimulator(cx); tabs.probeSimulator(cx);
   assert.equal(commands.filter((cmd) => cmd === "xcode-select").length, 1);
@@ -191,7 +199,7 @@ test("Tab availability probes once per panel-list rebuild; a missed deadline is 
 
 test("A Simulator lookup that fails keeps the door and is no list of tools, so the Simulator looks for itself", async () => {
   const { tabs, store, timers, pending, cx, door, toolRecord } = await probing({
-    exists: async () => { throw new Error("read failed"); }, exec: async () => { throw new Error("the command was lost"); },
+    exec: async () => { throw new Error("the command was lost"); },
   });
   tabs.probeSimulator(cx); await Promise.all(pending);
   assert.equal(door(), true, "a lookup that failed does not hide the door");
@@ -206,7 +214,7 @@ test("A Simulator lookup that fails keeps the door and is no list of tools, so t
 });
 
 test("Xcode that cannot say where it is is not Xcode missing", async () => {
-  const { tabs, pending, cx, door } = await probing({ exists: async () => false, exec: async (cmd) => (cmd === "xcode-select" ? failure("Permission denied") : good("\n\n\n")) });
+  const { tabs, pending, cx, door } = await probing({ exec: async (cmd) => (cmd === "xcode-select" ? failure("Permission denied") : good("\n\n\n")) });
   tabs.probeSimulator(cx); await Promise.all(pending);
   assert.equal(door(), true);
 });
@@ -214,12 +222,12 @@ test("Xcode that cannot say where it is is not Xcode missing", async () => {
 test("A Simulator lookup past its deadline looks at nothing more, and an Xcode that answers nothing is not Xcode missing", async () => {
   const { promise, resolve } = Promise.withResolvers();
   const looked = [];
-  const late = await probing({ exec: async (cmd) => (cmd === "xcode-select" ? promise : good("\n\n\n")), exists: async (path) => { looked.push(path); return false; } });
+  const late = await probing({ exec: async (cmd, args) => { if (cmd === "sh" && args[2] === "_") looked.push(args.at(-1)); return cmd === "xcode-select" ? promise : toolsHere([])(cmd, args); } });
   late.tabs.probeSimulator(late.cx);
   late.timers.find((timer) => timer.ms === 7000).fn(late.cx);
   resolve(good(DEVELOPER)); await Promise.all(late.pending);
   assert.deepEqual(looked, [], "the expired lookup checks no path");
-  const blank = await probing({ exec: async () => good(""), exists: async () => false });
+  const blank = await probing({ exec: async () => good("") });
   blank.tabs.probeSimulator(blank.cx); await Promise.all(blank.pending);
   assert.equal(blank.door(), true, "an empty answer keeps the door");
 });
@@ -227,17 +235,18 @@ test("A Simulator lookup past its deadline looks at nothing more, and an Xcode t
 test("An expired lookup starts nothing, and an Xcode that answers nothing still lets Android be found", async () => {
   const { simulatorApi } = await loadSimulatorApi();
   const started = [];
-  const run = async (cmd) => { started.push(cmd); return good(cmd === "xcode-select" ? "" : "\n\n\n"); };
-  await simulatorApi("macos", run, async () => false).probe("/home/me", () => false).catch(() => null);
+  const adb = "/home/me/Library/Android/sdk/platform-tools/adb";
+  const run = async (cmd, args) => { started.push(cmd); return cmd === "xcode-select" ? good("") : toolsHere([adb])(cmd, args); };
+  await simulatorApi("macos", run).probe("/home/me", () => false).catch(() => null);
   assert.deepEqual(started, [], "nothing runs once the deadline has passed");
-  const tools = await simulatorApi("macos", run, async (path) => path === "/home/me/Library/Android/sdk/platform-tools/adb").probe("/home/me");
-  assert.deepEqual(clone(tools), { ios: null, adb: "/home/me/Library/Android/sdk/platform-tools/adb", emulator: null });
+  const tools = await simulatorApi("macos", run).probe("/home/me");
+  assert.deepEqual(clone(tools), { ios: null, adb, emulator: null });
 });
 
 test("Moving panels while the Simulator lookup runs does not start a second one", async () => {
   const { promise } = Promise.withResolvers();
   let calls = 0;
-  const f = await probing({ exists: async () => false, exec: async (cmd) => { if (cmd === "xcode-select") { calls += 1; return promise; } return good(); } });
+  const f = await probing({ exec: async (cmd) => { if (cmd === "xcode-select") { calls += 1; return promise; } return good(); } });
   f.tabs.probeSimulator(f.cx);
   f.store["fleet.panels.order"] = ["sim"];
   f.tabs.probeSimulator(f.cx);
@@ -246,7 +255,7 @@ test("Moving panels while the Simulator lookup runs does not start a second one"
 
 test("A Simulator lookup that never answers does not stop the bar from asking again", async () => {
   let calls = 0;
-  const { tabs, timers, cx, door } = await probing({ exists: async () => false, exec: async (cmd) => { if (cmd === "xcode-select") calls += 1; return new Promise(() => {}); } });
+  const { tabs, timers, cx, door } = await probing({ exec: async (cmd) => { if (cmd === "xcode-select") calls += 1; return new Promise(() => {}); } });
   tabs.probeSimulator(cx);
   timers.find((timer) => timer.ms === 7000).fn(cx);
   assert.equal(door(), true, "unknown keeps the door");
@@ -281,7 +290,7 @@ test("Refresh in the Simulator redraws as it starts, before any device answers",
 test("A Simulator that said no is asked again when you come back to a space", async () => {
   let installed = false;
   const { tabs, pending, cx, door } = await probing({
-    exists: async (path) => installed && path === SIMCTL, exec: async (cmd) => (cmd === "xcode-select" ? good(DEVELOPER) : good("\n\n\n")),
+    exec: async (cmd, args) => (cmd === "xcode-select" ? good(DEVELOPER) : toolsHere(installed ? [SIMCTL] : [])(cmd, args)),
   });
   tabs.probeSimulator(cx); await Promise.all(pending.splice(0));
   tabs.askCommands(cx, { id: "a", machine: null });
@@ -301,26 +310,59 @@ test("SDK folders follow environment precedence and platform defaults", async ()
 
 test("Tool discovery ignores iOS away from macOS and finds an SDK with adb", async () => {
   const commands = [];
-  const run = async (cmd, args) => { commands.push([cmd, args]); return good(cmd === "xcode-select" ? DEVELOPER : "/missing\n/sdk\n\n"); };
+  const here = toolsHere(["/sdk/platform-tools/adb", SIMCTL]);
+  const run = async (cmd, args) => { commands.push([cmd, args]); return cmd === "xcode-select" ? good(DEVELOPER) : cmd === "sh" && args[2] === "_" ? here(cmd, args) : good("/missing\n/sdk\n\n"); };
   const { simulatorApi } = await loadSimulatorApi();
-  const present = async (path) => path === "/sdk/platform-tools/adb";
-  const tools = await simulatorApi("linux", run, present).probe("/home/me");
+  const tools = await simulatorApi("linux", run).probe("/home/me");
   assert.deepEqual(clone(tools), { ios: null, adb: "/sdk/platform-tools/adb", emulator: null });
   assert.equal(commands.some(([cmd]) => cmd === "xcode-select"), false);
-  const mac = await simulatorApi("macos", run, async (path) => path === SIMCTL).probe("/home/me");
+  const mac = await simulatorApi("macos", run).probe("/home/me");
   assert.equal(mac.ios, SIMCTL);
   assert.equal(commands.some(([cmd]) => cmd === "xcrun"), false);
 });
 
+test("Tools outside the folder a mod may read are asked of the shell, never of the file system that refuses them", async () => {
+  // The host's own `exists` refuses a path outside the granted roots, which is what
+  // the probe used to ask. It stays a throwing stand-in here: the probe finishing at
+  // all is the proof that it never asked.
+  const { simulatorApi } = await loadSimulatorApi({ exists: async () => { throw new Error("outside every granted read root"); } });
+  const commands = [];
+  const sdk = "/opt/android-sdk";
+  const here = toolsHere([SIMCTL, `${sdk}/platform-tools/adb`]);
+  const run = async (cmd, args) => {
+    commands.push([cmd, args]);
+    return cmd === "xcode-select" ? good(DEVELOPER) : cmd === "sh" && args[2] === "_" ? here(cmd, args) : good(`${sdk}\n\n\n`);
+  };
+  const tools = await simulatorApi("macos", run).probe("/home/me");
+  assert.deepEqual(clone(tools), { ios: SIMCTL, adb: `${sdk}/platform-tools/adb`, emulator: null });
+  assert.deepEqual(askedOf(commands), [SIMCTL, `${sdk}/platform-tools/adb`, `${sdk}/emulator/emulator`]);
+  assert.equal(commands.filter(([cmd, args]) => cmd === "sh" && args[2] === "_").length, 3, "one question per binary, in order");
+});
+
+test("Windows asks the same question with Test-Path on a literal path", async () => {
+  const commands = [];
+  const run = async (...args) => { commands.push(args); return good("\n\n\n"); };
+  const { simulatorApi } = await loadSimulatorApi();
+  const tools = await simulatorApi("windows", run).probe("C:\\Users\\me");
+  const scripts = commands.filter(([cmd]) => cmd === "pwsh").map(([, args]) => args.at(-1));
+  assert.equal(scripts.length, 3, "the environment, then one question per binary");
+  assert.match(scripts[1], /if \(Test-Path -LiteralPath '.*adb\.exe' -PathType Leaf\) \{ exit 0 \} else \{ exit 1 \}/);
+  assert.doesNotMatch(scripts.join(""), /cmd\.exe|Get-Item/);
+  assert.equal(tools.ios, null, "no iOS away from macOS");
+});
+
 test("A Mac without Xcode or simctl has no iOS and never invokes the install launcher", async () => {
   const { simulatorApi } = await loadSimulatorApi();
-  for (const selected of [failure("No developer directory"), good("/Library/Developer/CommandLineTools\n")]) {
+  const android = "/home/me/Library/Android/sdk/platform-tools/adb";
+  const cases = [[failure("No developer directory"), [android]], [good("/Library/Developer/CommandLineTools\n"), ["/Library/Developer/CommandLineTools/usr/bin/simctl", android]]];
+  for (const [answer, asked] of cases) {
     const commands = [];
-    const run = async (cmd, args) => { commands.push([cmd, args]); return cmd === "xcode-select" ? selected : good("\n\n\n"); };
-    const tools = await simulatorApi("macos", run, async () => false).probe("/home/me");
+    const run = async (cmd, args) => { commands.push([cmd, args]); return cmd === "xcode-select" ? answer : toolsHere([])(cmd, args); };
+    const tools = await simulatorApi("macos", run).probe("/home/me");
     assert.equal(tools.ios, null);
-    assert.deepEqual(commands.map(([cmd]) => cmd), ["sh", "xcode-select"]);
-    assert.deepEqual(clone(commands[1][1]), ["-p"]);
+    assert.deepEqual(askedOf(commands), asked, "what is here is asked of the shell, not of the file system");
+    assert.deepEqual([...new Set(commands.map(([cmd]) => cmd))], ["sh", "xcode-select"], "only the shell and xcode-select, never the install launcher");
+    assert.deepEqual(clone(commands.filter(([cmd]) => cmd === "xcode-select").map(([, args]) => args)), [["-p"]]);
   }
 });
 
