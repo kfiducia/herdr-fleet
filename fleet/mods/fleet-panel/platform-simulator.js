@@ -1,8 +1,20 @@
-import { exists } from "fs/promises";
 import { pathApi } from "./platform-paths.js";
 import { checked, powershell, psQuote, windowsArg } from "./platform-command.js";
 
 const NO_DEVELOPER = /unable to get active developer directory|no developer directory/i;
+const LOOKUP_MS = 1500;
+
+// A mod may read the home folder it was granted and nothing else, and these
+// tools usually live outside it: Xcode under /Applications, an SDK under
+// ~/Library or wherever ANDROID_HOME points. The runtime refuses the look
+// itself, so the shell answers instead, the way the tab bar asks whether `gh`
+// or `docker` is here. `command -v` of a full path is 0 only for a binary that
+// is there and runnable, which is exactly what the probe goes on to execute.
+export const HERE = Object.freeze(["-c", 'command -v "$1" >/dev/null 2>&1 || exit 1', "_"]);
+export const toolHere = (platform, run, path) => (platform === "windows"
+  ? powershell(run, `if (Test-Path -LiteralPath ${psQuote(path)} -PathType Leaf) { exit 0 } else { exit 1 }`, { timeout: LOOKUP_MS })
+  : run("sh", [...HERE, path], { timeout: LOOKUP_MS })).then((result) => result.code === 0, () => false);
+
 export const SDK_ENV = ["ANDROID_HOME", "ANDROID_SDK_ROOT", "LOCALAPPDATA"];
 export function sdkRoots(platform, home, env) {
   const api = pathApi(platform);
@@ -11,8 +23,9 @@ export function sdkRoots(platform, home, env) {
   return [...new Set([env.ANDROID_HOME, env.ANDROID_SDK_ROOT, fallback].filter(Boolean))];
 }
 
-export function simulatorApi(platform, run, present = exists) {
+export function simulatorApi(platform, run) {
   const api = pathApi(platform), exe = platform === "windows" ? ".exe" : "";
+  const here = (path) => toolHere(platform, run, path);
   const environment = async () => {
     const result = checked(await (platform === "windows"
       ? powershell(run, SDK_ENV.map((name) => `Write-Output ([string]$env:${name})`).join("; "), { timeout: 1500 })
@@ -31,13 +44,13 @@ export function simulatorApi(platform, run, present = exists) {
     const blank = selected?.code === 0 && !selected.stdout.trim();
     const developer = selected?.code === 0 ? selected.stdout.trim() : "";
     const simctl = developer ? api.join(developer, "usr", "bin", "simctl") : null;
-    const ios = simctl && live(await present(simctl)) ? simctl : null;
+    const ios = simctl && live(await here(simctl)) ? simctl : null;
     const roots = sdkRoots(platform, home, env);
     const find = async (index) => {
       const root = roots[index];
       if (!root) return {};
       const adb = api.join(root, "platform-tools", `adb${exe}`), emulator = api.join(root, "emulator", `emulator${exe}`);
-      return live(await present(adb)) ? { adb, emulator: live(await present(emulator)) ? emulator : null } : find(index + 1);
+      return live(await here(adb)) ? { adb, emulator: live(await here(emulator)) ? emulator : null } : find(index + 1);
     };
     const android = await find(0);
     if (blank && !android.adb) throw new Error("xcode-select: no answer");

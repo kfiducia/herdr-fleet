@@ -28,6 +28,12 @@ in version.json, which the stable updater offers. Versions follow
 [Keep a Changelog](https://keepachangelog.com). `npm run check:version` checks
 the branch's rules.
 
+## [Unreleased]
+
+### Fixed
+
+- Simulator finds Xcode's `simctl` and an Android SDK outside your home folder. It asked the runtime to look at those paths, which it refuses, so the panel said "`…/simctl` is outside every granted read root" and listed no devices. It asks the shell instead, the way the tab bar asks whether `gh` or `docker` is here.
+
 ## [5.0.0] - 2026-12-16
 
 ### Added

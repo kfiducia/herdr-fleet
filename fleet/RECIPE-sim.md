@@ -23,16 +23,21 @@ sync:share. Platform services, the kit and front.js are copied the same way.
 
 Only the platforms here appear, in one list with Booted or Off. On macOS,
 `xcode-select -p` finds the selected developer directory without an install
-prompt. Its `usr/bin/simctl` must exist; that path is cached and used directly
-for every iOS command, including `list devices --json`.
+prompt. Whether its `usr/bin/simctl` can be run is asked of the shell
+(`command -v` of the full path, `Test-Path -LiteralPath` on Windows), never of
+the file system: a mod may read only this computer's home folder, so Xcode
+under `/Applications` is outside every path the runtime will look at. That path
+is cached and used directly for every iOS command, including
+`list devices --json`.
 Android combines `emulator -list-avds`, `adb devices`, and each connected
 emulator's `adb -s <serial> emu avd name`. Physical Android devices are also
 shown. No iOS row or message on other operating systems.
 
 SDK roots: ANDROID_HOME, ANDROID_SDK_ROOT, then ~/Library/Android/sdk on
 macOS, ~/Android/Sdk on Linux, or %LOCALAPPDATA%/Android/Sdk on Windows.
-The first root with platform-tools/adb wins. A missing emulator binary is one
-fact line; connected Android devices still work. No install instructions.
+The first root with platform-tools/adb wins, each candidate asked the same
+way. A missing emulator binary is one fact line; connected Android devices
+still work. No install instructions.
 
 Start runs simctl boot or detaches the SDK emulator with its AVD name.
 Starting has a 90-second deadline and a plain failure line. Device reads run
