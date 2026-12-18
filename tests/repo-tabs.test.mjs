@@ -307,3 +307,14 @@ test("Only names this code makes are cleaned up, and Windows folders match whate
   await r.ask([[null, "c:\\Users\\me\\app\\src"]], 0);
   assert.equal(r.at(null, "C:\\Users\\me\\app\\src").toLowerCase(), "c:\\users\\me\\app");
 });
+
+test("A leftover whose rename fails does not stop the look and is tried again", async () => {
+  const calls = [];
+  const { Leftovers, LEFTOVER_MS } = await load("fleet-spaces/repo-tabs.js", ["Leftovers", "LEFTOVER_MS"], { run: (name, args) => { calls.push(args.id); if (args.id === "gone") throw new Error("no space"); } });
+  const sp = [space("gone", [tab("x")], { name: "fleet-repo-tmp-aaaaaa", named: true }), space("late", [tab("y")], { name: "fleet-repo-tmp-bbbbbb", named: true })];
+  const l = new Leftovers();
+  l.sweep(sp, 0, false);
+  assert.equal(l.sweep(sp, LEFTOVER_MS, false), 1);
+  assert.equal(l.sweep(sp, 2 * LEFTOVER_MS, false), 0, "the one renamed is not asked again");
+  assert.deepEqual(clone(calls), ["gone", "late", "gone"], "the one that failed is");
+});

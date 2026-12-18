@@ -178,9 +178,10 @@ export class Leftovers {
     this.seen = new Map(temp.map((s) => [s.id, this.seen.get(s.id) ?? now]));
     if (busy) return 0;
     const due = temp.filter((s) => now - this.seen.get(s.id) >= LEFTOVER_MS);
-    this.renamed = new Set([...this.renamed, ...due.map((s) => s.id)].filter((id) => sp.some((s) => s.id === id)));
-    due.forEach((s) => run("space.rename", { id: s.id, name: "" }));
-    return due.length;
+    // A rename that fails (the space closed meanwhile) never stops the look, and is tried again next time.
+    const done = due.filter((s) => tryOr(() => { run("space.rename", { id: s.id, name: "" }); return true; }, false)).map((s) => s.id);
+    this.renamed = new Set([...this.renamed, ...done].filter((id) => sp.some((s) => s.id === id)));
+    return done.length;
   }
 }
 

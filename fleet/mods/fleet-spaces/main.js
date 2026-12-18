@@ -52,6 +52,7 @@ import { Repos, Steady, ByHand, Leftovers, misplacedTabs, moveInto, moveIntoNew,
 const REPO_MOVES = "fleet.repoMoves";
 // How often a tab you moved asks again for the label that keeps it put, while the label has not landed.
 const STAY_RETRY_MS = 30_000;
+const STAY_TRIES = 5;
 import { SharedEdits, groupsOf } from "./shared-edits.js";
 import { tile } from "./tile.js";
 import { views, viewSwitch } from "./view-switch.js";
@@ -1432,8 +1433,9 @@ export default class Spaces extends RetryingView {
     this.stayAsked = new Map([...(this.stayAsked ?? new Map())].filter(([tab]) => this.handPlaced.has(tab)));
     for (const tab of this.handPlaced) {
       const bare = ps.filter((x) => x.tab === tab && x.terminal && !stays.has(x.terminal));
-      if (!bare.length || now - (this.stayAsked.get(tab) ?? -Infinity) < STAY_RETRY_MS) continue;
-      this.stayAsked = new Map([...this.stayAsked, [tab, now]]);
+      const asked = this.stayAsked.get(tab) ?? { at: -Infinity, times: 0 };
+      if (!bare.length || asked.times >= STAY_TRIES || now - asked.at < STAY_RETRY_MS) continue;
+      this.stayAsked = new Map([...this.stayAsked, [tab, { at: now, times: asked.times + 1 }]]);
       for (const p of bare) label(p.terminal, STAY_LABEL, "1");
     }
     // Only the window in front places tabs: two windows' sidebars would race for the same tab.
