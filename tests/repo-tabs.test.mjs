@@ -195,8 +195,8 @@ test("The starter shell stays when you came to its space, and a leftover tempora
   assert.equal(names(shown.state.calls).includes("tab.close"), false, "you are looking at the new space");
   const { state, host } = fakeHerdr();
   const { Leftovers, LEFTOVER_MS } = await load("fleet-spaces/repo-tabs.js", ["Leftovers", "LEFTOVER_MS"], host);
-  state.spaces.push(space("late", [tab("s9")], { name: "fleet-repo-ab12cd", named: true, folder: "/Users/me/other" }));
-  state.spaces.push(space("late2", [tab("s8")], { name: "fleet-repo-cd34ef", named: true, folder: "/Users/me/app" }));
+  state.spaces.push(space("late", [tab("s9")], { name: "fleet-repo-tmp-ab12cd", named: true, folder: "/Users/me/other" }));
+  state.spaces.push(space("late2", [tab("s8")], { name: "fleet-repo-tmp-cd34ef", named: true, folder: "/Users/me/app" }));
   const seen = new Leftovers();
   assert.equal(seen.sweep(clone(state.spaces), 0, false), 0, "just seen: a move may still be making it");
   assert.equal(seen.sweep(clone(state.spaces), LEFTOVER_MS, true), 0, "a move is busy");
@@ -226,8 +226,8 @@ test("A tab whose panes are at different places stays, and so does every tab of 
 
 test("ByHand: a tab moved by none of the windows' sidebars is yours; theirs, even late, are not", async () => {
   const { ByHand, OURS_MS } = await load("fleet-spaces/repo-tabs.js", ["ByHand", "OURS_MS"]);
-  const store = { v: undefined };
-  const ours = { get: () => store.v, set: (v) => { store.v = v; } };
+  const store = {};
+  const ours = { get: (tab) => store[tab], set: (tab, v) => { store[tab] = v; } };
   const h = new ByHand(ours), other = new ByHand(ours);
   const at = (pairs) => pairs.map(([id, tabs]) => space(id, tabs.map((t) => tab(t))));
   const before = at([["s1", ["a", "b"]], ["s2", ["c"]]]);
@@ -247,7 +247,7 @@ test("ByHand: a tab moved by none of the windows' sidebars is yours; theirs, eve
 async function sidebar(spacesNow) {
   const state = { calls: [], labels: [], store: {}, spaces: spacesNow };
   const { Spaces } = await load("fleet-spaces/main.js", ["Spaces"], {
-    spaces: () => clone(state.spaces), panes: () => [], terminals: () => [],
+    spaces: () => clone(state.spaces), panes: () => [], terminals: () => clone(state.terminals ?? []),
     shared: (k) => state.store[k], setShared: (k, v) => { state.store[k] = v; },
     run: (name, args) => state.calls.push([name, args]),
     hc: async (args) => { state.labels.push(args); return { code: 0, stdout: "", stderr: "" }; },
@@ -281,4 +281,29 @@ test("placeTabs: only the window in front moves, and a tab you just dragged is n
   const lone = await sidebar([space("home", [tab("a", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })])]);
   lone.look(0); lone.look(STEADY_MS);
   assert.equal(lone.view.placingTab, false, "b needs a new space; a spawn that throws does not leave that stuck as busy");
+  yours.look(STEADY_MS + 1000);
+  assert.equal(yours.state.labels.length, 1, "the label is not asked for again at once");
+  yours.look(2 * STEADY_MS + 1000);
+  assert.equal(yours.state.labels.length, 2, "a label that didn't land is asked for again");
+  yours.state.terminals = [{ address: "t-b", labels: { "fleet.stay": "1" } }];
+  yours.look(4 * STEADY_MS);
+  assert.equal(yours.state.labels.length, 2, "landed: not asked again");
+});
+
+test("A space with a folder not known still takes its repo's tabs: no second space for the repo", async () => {
+  const { misplacedTabs } = await lib();
+  const sp = [space("app", [tab("a"), tab("u")]), space("home", [tab("h"), tab("c")])];
+  const ps = [pane("a", "/Users/me/app"), pane("u", "/Users/me/unknown"), pane("h", HOME), pane("c", "/Users/me/app/src")];
+  assert.deepEqual(moves(misplacedTabs(sp, ps, repoAt)), [["c", "app", "/Users/me/app"]], "c joins app; app's own tabs stay, as u is not known");
+});
+
+test("Only names this code makes are cleaned up, and Windows folders match whatever their case", async () => {
+  const { TEMP, placeOf, Repos } = await load("fleet-spaces/repo-tabs.js", ["TEMP", "placeOf", "Repos"], { exists: async (p) => p.toLowerCase() === "c:\\users\\me\\app\\.git" });
+  assert.equal(TEMP.test("fleet-repo-tmp-ab12cd"), true);
+  for (const name of ["fleet-repo-tools", "fleet-repo-x", "fleet-repo-tmp-mine-too"]) assert.equal(TEMP.test(name), false, `${name} is yours`);
+  assert.equal(placeOf(null, "C:\\Users\\Me\\App", ""), placeOf(null, "c:\\users\\me\\app", ""));
+  const r = new Repos("C:\\Users\\me");
+  assert.equal(r.at(null, "c:\\users\\me"), "", "home spelled another way is still home");
+  await r.ask([[null, "c:\\Users\\me\\app\\src"]], 0);
+  assert.equal(r.at(null, "C:\\Users\\me\\app\\src").toLowerCase(), "c:\\users\\me\\app");
 });

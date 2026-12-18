@@ -15,7 +15,8 @@ export const SETTLE_MS = 120_000;
 export const REPO_TTL_MS = 60_000;
 const ASKS_PER_LOOK = 8;
 // A new space's temporary name, and how long one may keep it before a later look cleans it up.
-export const TEMP = /^fleet-repo-[a-z0-9]+$/;
+// Only names this code makes: six letters or digits after a marker a person would hardly type.
+export const TEMP = /^fleet-repo-tmp-[a-z0-9]{6}$/;
 export const LEFTOVER_MS = 60_000;
 // On a terminal: you put its tab where it is, so it stays (kept across restarts).
 export const STAY_LABEL = "fleet.stay";
@@ -23,14 +24,17 @@ export const STAY_LABEL = "fleet.stay";
 export const OURS_MS = 5 * 60_000;
 
 const trim = (path) => (String(path ?? "").length > 1 ? paths.normalize(path) : String(path ?? ""));
+// A folder as a key: Windows folders ignore case, as Windows does.
+const key = (path) => { const n = trim(path); return /^(?:[A-Za-z]:|\\\\)/.test(n) ? n.toLowerCase() : n; };
 // One place: a repo (its top), else a folder outside any repo, on one machine.
-export const placeOf = (on, repo, cwd) => JSON.stringify(repo ? [on ?? null, "repo", trim(repo)] : [on ?? null, "folder", trim(cwd)]);
+export const placeOf = (on, repo, cwd) => JSON.stringify(repo ? [on ?? null, "repo", key(repo)] : [on ?? null, "folder", key(cwd)]);
 const shownTab = (s, t) => Boolean(t?.active) && (Boolean(s?.active) || Boolean(s?.window));
 
 // The tabs not at their space's place, each with where it goes: `to` an open space at its place, or null for a new
 // space at `folder`. `repoAt(on, cwd)`: the repo top, "" outside one, undefined when not known or not to be read.
 // A tab is at a place when all its panes with a folder are; a space is at the place most of its tabs are (a tie:
-// the earliest tab's). A space with a tab whose place isn't known moves nothing. `skip`: tab ids to leave alone.
+// the earliest tab's). A space with a tab whose place isn't known moves nothing, but still takes tabs at the place
+// most of its known tabs are, so a repo doesn't get a second space. `skip`: tab ids to leave alone.
 export function misplacedTabs(sp, ps, repoAt, { skip = new Set() } = {}) {
   const placed = ps.filter((p) => p.cwd);
   const cwds = new Map([...new Set(placed.map((p) => p.tab))].map((tab) => [tab, placed.filter((p) => p.tab === tab).map((p) => p.cwd)]));
@@ -43,16 +47,16 @@ export function misplacedTabs(sp, ps, repoAt, { skip = new Set() } = {}) {
   const homes = sp.filter((s) => !s.named).map((s) => {
     const on = s.machine ?? null;
     const tabs = (s.tabs ?? []).map((t) => ({ t, at: tabAt(on, t.id) }));
-    if (tabs.some((x) => x.at === undefined)) return { s, on, tabs, place: null };
+    const movable = !tabs.some((x) => x.at === undefined);
     const all = tabs.filter((x) => x.at).map((x) => x.at.place);
     const counts = new Map(all.map((p) => [p, all.filter((q) => q === p).length]));
     const most = Math.max(0, ...counts.values());
     const place = tabs.find((x) => x.at && counts.get(x.at.place) === most)?.at.place ?? null;
-    return { s, on, tabs, place };
+    return { s, on, tabs, place, movable };
   });
   // The first space you didn't name at each place takes that place's tabs.
   const target = new Map(homes.filter((h) => h.place).toReversed().map((h) => [h.place, h.s.id]));
-  return homes.filter((h) => h.place).flatMap(({ s, on, tabs, place }) => tabs
+  return homes.filter((h) => h.place && h.movable).flatMap(({ s, on, tabs, place }) => tabs
     .filter(({ t, at }) => at && at.place !== place && !skip.has(t.id) && !shownTab(s, t))
     .map(({ t, at }) => ({ tab: t.id, from: s.id, to: target.get(at.place) ?? null, place: at.place, folder: at.repo || trim(at.cwd), machine: on })));
 }
@@ -80,23 +84,23 @@ export class Steady {
 // at home into it), and a folder outside home, or on another computer, is not known: its tab stays where it is.
 export class Repos {
   constructor(home) { this.home = trim(home); this.known = new Map(); this.asking = new Set(); }
-  inside(cwd) { return Boolean(this.home) && cwd !== this.home && paths.within(cwd, this.home); }
+  inside(cwd) { return Boolean(this.home) && !paths.equal(cwd, this.home) && paths.within(cwd, this.home); }
   at(on, cwd) {
     if (on) return undefined;
     const c = trim(cwd);
-    if (c === this.home) return "";
-    return this.inside(c) ? this.known.get(c)?.repo : undefined;
+    if (this.home && paths.equal(c, this.home)) return "";
+    return this.inside(c) ? this.known.get(key(c))?.repo : undefined;
   }
   // Looks again at this computer's folders in `wanted` ([on, cwd]) not known, or known for longer than REPO_TTL_MS;
   // forgets folders no longer wanted.
   async ask(wanted, now = Date.now()) {
-    const local = [...new Set(wanted.filter(([on]) => !on).map(([, cwd]) => trim(cwd)))].filter((c) => this.inside(c));
-    const live = new Set(local);
+    const local = [...new Map(wanted.filter(([on]) => !on).map(([, cwd]) => [key(cwd), trim(cwd)])).values()].filter((c) => this.inside(c));
+    const live = new Set(local.map(key));
     for (const c of this.known.keys()) if (!live.has(c)) this.known.delete(c);
-    const due = local.filter((c) => !this.asking.has(c) && !(now - (this.known.get(c)?.at ?? -Infinity) < REPO_TTL_MS)).slice(0, ASKS_PER_LOOK);
+    const due = local.filter((c) => !this.asking.has(key(c)) && !(now - (this.known.get(key(c))?.at ?? -Infinity) < REPO_TTL_MS)).slice(0, ASKS_PER_LOOK);
     await Promise.all(due.map(async (c) => {
-      this.asking.add(c);
-      try { this.known.set(c, { repo: await this.topOf(c), at: now }); } finally { this.asking.delete(c); }
+      this.asking.add(key(c));
+      try { this.known.set(key(c), { repo: await this.topOf(c), at: now }); } finally { this.asking.delete(key(c)); }
     }));
     return due.length;
   }
@@ -131,7 +135,7 @@ export function moveInto(m, moving = () => {}) {
 // Whatever happens, the space gives up its temporary name, so it is called after where its first terminal is.
 // `sleep(ms)`: the caller's timer; `moving(space)`: called just before the tab is asked to move there.
 export async function moveIntoNew(m, sleep, { moving = () => {} } = {}) {
-  const tmp = `fleet-repo-${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = `fleet-repo-tmp-${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
   const had = new Set(spaces().map((s) => s.id));
   const ours = () => spaces().find((s) => !had.has(s.id) && s.name === tmp) ?? null;
   run("space.new", { name: tmp, folder: m.folder, machine: m.machine ?? "", focus: false });
@@ -178,7 +182,6 @@ export class Leftovers {
     due.forEach((s) => run("space.rename", { id: s.id, name: "" }));
     return due.length;
   }
-  forget() { this.seen = new Map(); }
 }
 
 // A tab nobody has used: one pane, its shell in front with no turn run, still in the folder it started in, in a
@@ -190,7 +193,7 @@ async function untouched(spaceId, tabId, folder) {
   const got = await hc(["get", ps[0].terminal, "--json"]).catch(() => null);
   const x = got?.code === 0 ? tryOr(() => JSON.parse(got.stdout)) : null;
   if (!x || x.state !== "live" || !x.pid || x.foreground?.pid !== x.pid || x.turn) return false;
-  if (trim(x.foreground?.cwd ?? "") !== trim(folder)) return false;
+  if (!paths.equal(x.foreground?.cwd ?? "", folder)) return false;
   const s = spaces().find((w) => w.id === spaceId);
   return Boolean(s?.tabs?.some((t) => t.id === tabId)) && !s.active && !s.window;
 }
@@ -200,15 +203,16 @@ async function untouched(spaceId, tabId, folder) {
 // was asked to move), so one window's move is not taken for yours by another. Returns the tabs newly seen moved.
 export class ByHand {
   constructor(ours) { this.at = new Map(); this.ours = ours; }
-  // A Spaces view is about to ask `tab` into space `to`.
-  mine(tab, now, to) { this.ours.set({ ...(this.ours.get() ?? {}), [tab]: { at: now, to } }); }
+  // A Spaces view is about to ask `tab` into space `to`. Each tab has its own entry, so two windows writing at
+  // once never lose one another's.
+  mine(tab, now, to) { this.ours.set(tab, { at: now, to }); }
   look(sp, now) {
-    const was = this.ours.get() ?? {};
-    const fresh = Object.fromEntries(Object.entries(was).filter(([, x]) => now - (x?.at ?? -Infinity) < OURS_MS));
-    if (Object.keys(fresh).length !== Object.keys(was).length) this.ours.set(fresh);
     const where = new Map(sp.flatMap((s) => (s.tabs ?? []).map((t) => [t.id, s.id])));
-    // Ours only when it went where it was asked to: you dragging it back meanwhile is yours.
-    const moved = [...where].filter(([tab, space]) => this.at.has(tab) && this.at.get(tab) !== space && fresh[tab]?.to !== space).map(([tab]) => tab);
+    // Ours only when it went where it was asked to, lately: you dragging it back meanwhile is yours.
+    const asked = (tab, space) => { const x = this.ours.get(tab); return Boolean(x) && x.to === space && now - (x.at ?? -Infinity) < OURS_MS; };
+    const moved = [...where].filter(([tab, space]) => this.at.has(tab) && this.at.get(tab) !== space && !asked(tab, space)).map(([tab]) => tab);
+    // A closed tab's entry goes.
+    for (const tab of this.at.keys()) if (!where.has(tab) && this.ours.get(tab)) this.ours.set(tab, null);
     this.at = where;
     return moved;
   }

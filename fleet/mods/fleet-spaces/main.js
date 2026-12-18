@@ -47,9 +47,11 @@ import { agentHint } from "./conversation-at.js";
 import { heldOn } from "./conversation-on.js";
 import { land } from "./recent.js";
 import { ownTree, cwdIn } from "./own-tree.js";
-import { Repos, Steady, ByHand, Leftovers, misplacedTabs, moveInto, moveIntoNew, TEMP, STAY_LABEL } from "./repo-tabs.js";
+import { Repos, Steady, ByHand, Leftovers, misplacedTabs, moveInto, moveIntoNew, STAY_LABEL } from "./repo-tabs.js";
 // Shared by every window's Spaces view: the tabs one of them just asked to move (repo-tabs.js ByHand).
 const REPO_MOVES = "fleet.repoMoves";
+// How often a tab you moved asks again for the label that keeps it put, while the label has not landed.
+const STAY_RETRY_MS = 30_000;
 import { SharedEdits, groupsOf } from "./shared-edits.js";
 import { tile } from "./tile.js";
 import { views, viewSwitch } from "./view-switch.js";
@@ -1421,34 +1423,41 @@ export default class Spaces extends RetryingView {
   // stays where you put it.
   placeTabs(sp, ps, now, active, cx) {
     // Tabs you move yourself are noted even while this is off, and kept on their terminals (STAY_LABEL).
-    this.byHand ??= new ByHand({ get: () => shared(REPO_MOVES), set: (v) => setShared(REPO_MOVES, v) });
+    this.byHand ??= new ByHand({ get: (tab) => shared(`${REPO_MOVES}.${tab}`), set: (tab, v) => setShared(`${REPO_MOVES}.${tab}`, v) });
     const byHand = this.byHand.look(sp, now);
-    for (const tab of byHand) for (const p of ps.filter((x) => x.tab === tab && x.terminal)) label(p.terminal, STAY_LABEL, "1");
+    // A tab you moved stays while it lives, and its label keeps it put after a restart: asked again, at most every
+    // STAY_RETRY_MS, while a terminal of it doesn't show the label yet (the core was busy, say).
+    this.handPlaced = new Set([...(this.handPlaced ?? []), ...byHand].filter((tab) => sp.some((s) => s.tabs?.some((t) => t.id === tab))));
+    const stays = this.handPlaced.size || this.repoTabs !== false ? new Set(terminals().filter((k) => k.labels?.[STAY_LABEL]).map((k) => k.address)) : new Set();
+    this.stayAsked = new Map([...(this.stayAsked ?? new Map())].filter(([tab]) => this.handPlaced.has(tab)));
+    for (const tab of this.handPlaced) {
+      const bare = ps.filter((x) => x.tab === tab && x.terminal && !stays.has(x.terminal));
+      if (!bare.length || now - (this.stayAsked.get(tab) ?? -Infinity) < STAY_RETRY_MS) continue;
+      this.stayAsked = new Map([...this.stayAsked, [tab, now]]);
+      for (const p of bare) label(p.terminal, STAY_LABEL, "1");
+    }
     // Only the window in front places tabs: two windows' sidebars would race for the same tab.
     if (this.repoTabs === false || !active || !sp.some((s) => (s.tabs?.length ?? 0) > 1)) { this.steadyTabs?.reset(); return; }
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
     this.leftovers ??= new Leftovers();
     this.repos.ask(ps.filter((p) => p.cwd).map((p) => [sp.find((s) => s.tabs?.some((t) => t.id === p.tab))?.machine ?? null, p.cwd]), now).catch(() => {});
-    // A tab you just moved stays this look too: its label is still on its way to the core.
-    this.handPlaced = new Set([...(this.handPlaced ?? []), ...byHand].filter((tab) => sp.some((s) => s.tabs?.some((t) => t.id === tab))));
-    const stays = new Set(terminals().filter((k) => k.labels?.[STAY_LABEL]).map((k) => k.address));
+    // A tab you just moved stays this look too, though its label may still be on its way to the core.
+    this.leftovers.sweep(sp, now, Boolean(this.placingTab));
     const skip = new Set([...this.handPlaced, ...ps.filter((p) => p.terminal && (stays.has(p.terminal) || this.chosenProject(p.terminal))).map((p) => p.tab)]);
     const due = this.steadyTabs.due(misplacedTabs(sp, ps, (on, cwd) => this.repos.at(on, cwd), { skip }), now);
     for (const m of due.filter((x) => x.to)) {
       if (tryOr(() => moveInto(m, () => this.byHand.mine(m.tab, now, m.to)), false)) this.steadyTabs.done(m.tab, now);
     }
-    if (this.placingTab) return;
     const fresh = due.find((x) => !x.to);
-    if (!fresh && !sp.some((s) => TEMP.test(s.name ?? ""))) { this.leftovers.forget(); return; }
+    if (this.placingTab || !fresh) return;
     this.placingTab = true;
-    if (fresh) this.steadyTabs.done(fresh.tab, now);
+    this.steadyTabs.done(fresh.tab, now);
     try {
       cx.spawn(async (cx) => {
         try {
-          if (fresh) await moveIntoNew(fresh, (ms) => cx.sleep(ms), { moving: (to) => this.byHand.mine(fresh.tab, Date.now(), to) });
-          else this.leftovers.sweep(spaces(), now, false);
-        } catch { /* a failed move is tried again after SETTLE_MS; a leftover is swept next look */ } finally { this.placingTab = false; }
+          await moveIntoNew(fresh, (ms) => cx.sleep(ms), { moving: (to) => this.byHand.mine(fresh.tab, Date.now(), to) });
+        } catch { /* tried again after SETTLE_MS; a space left with its temporary name is renamed on a later look */ } finally { this.placingTab = false; }
       });
     } catch { this.placingTab = false; }
   }
