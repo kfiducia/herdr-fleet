@@ -44,10 +44,11 @@ const ALERTED_KEPT = 200;
 
 // The asks in `next` that weren't alerted yet: each one alerts once. `before` is the previous
 // queue; `alerted` (askKeys, an array or a Set) is every ask already rung.
+const keys = (v) => (Array.isArray(v) || v instanceof Set ? [...v] : []); // anything else in the store reads as nothing
 export const newAsks = (next, before, alerted = []) => {
-  const seen = new Set([...(before ?? []).filter((r) => r.askAt).map(askKey), ...(alerted ?? [])]);
+  const seen = new Set([...(before ?? []).filter((r) => r.askAt).map(askKey), ...keys(alerted)]);
   return (next ?? []).filter((r) => r.askAt && !seen.has(askKey(r)));
 };
 
 // `alerted` with `rows` added, newest last, the oldest dropped past ALERTED_KEPT.
-export const withAlerted = (alerted, rows, max = ALERTED_KEPT) => [...new Set([...(alerted ?? []), ...(rows ?? []).map(askKey)])].slice(-max);
+export const withAlerted = (alerted, rows, max = ALERTED_KEPT) => [...new Set([...keys(alerted), ...(rows ?? []).map(askKey)])].slice(-max);

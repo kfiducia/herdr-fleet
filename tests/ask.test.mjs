@@ -81,4 +81,7 @@ test("The alerted list keeps the newest asks only", async () => {
   assert.deepEqual(clone(withAlerted(["t@1"], rows(1))), ["t@1"], "an ask already kept isn't added twice");
   assert.deepEqual(clone(withAlerted(withAlerted([], rows(3)), rows(2, 3), 4)), ["t@2", "t@3", "t@4", "t@5"], "past the limit, the oldest goes");
   assert.equal(withAlerted(null, rows(250)).length, 200);
+  const { newAsks } = await lib();
+  assert.deepEqual(clone(withAlerted({ bad: 1 }, rows(1))), ["t@1"], "a stored value that isn't a list reads as empty");
+  assert.equal(newAsks(rows(1), [], "junk").length, 1);
 });
