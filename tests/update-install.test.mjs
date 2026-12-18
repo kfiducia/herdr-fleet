@@ -40,7 +40,7 @@ test("Updating Fleet swaps its mods, merges its keys and keeps your layout aside
   const now = await shippedKeys();
   assert.deepEqual(keys.global, f.userKeys.global);
   assert.equal(keys["layout:fleet"]["cmd-d"], now["cmd-d"], "a shipped key follows the release");
-  assert.equal(keys["layout:fleet"]["cmd-shift-w"], now["cmd-shift-w"], "a new key arrives");
+  assert.deepEqual(keys["layout:fleet"]["cmd-shift-w"], now["cmd-shift-w"], "a new key arrives");
   assert.equal(keys["layout:fleet"]["cmd-shift-o"], "mine.open", "your own key stays");
 
   assert.deepEqual(await staged(f.home), [], "nothing staged left");
