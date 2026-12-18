@@ -79,7 +79,7 @@ import { resumeCommand, limitLines, providerLimits, shownNow } from "./limit-men
 import { computerMenuItems } from "./computer-menu.js";
 import { readSync, saveSync } from "./sync-row.js";
 import { createCaffeine, setupArgv, CALL_MS, EVERY_MS, LOW } from "./caffeine-model.js";
-import { ASK_KINDS, newAsks, withAsks } from "./ask.js";
+import { ASK_KINDS, ASKS_ALERTED, newAsks, withAlerted, withAsks } from "./ask.js";
 import { NEEDS_YOU, EMPTY_NOTICE_MS, waitingSignature, sleepingSignature, sameQueue, waitingQueue, nextWaiting, queueState } from "./needs-you.js";
 import { queueControl, queueList, queueInline } from "./needs-you-view.js";
 import { Resume } from "./resume-view.js";
@@ -964,15 +964,17 @@ export default class Spaces extends RetryingView {
     if (sameQueue(next, previous)) return previous;
     this.needsQueue = next;
     setShared(NEEDS_YOU, next);
-    this.alertAsks(newAsks(next.rows, previous?.rows));
+    this.alertAsks(newAsks(next.rows, previous?.rows, shared(ASKS_ALERTED)));
     return this.needsQueue;
   }
 
-  // Fleet: an agent that asked with herdr-ask alerts once, as Herdr does for a blocked one: the sound, and a toast that goes to it.
+  // Fleet: an agent that asked with herdr-ask alerts once per ask, as Herdr does for a blocked one: the sound, and a toast that goes to it.
   // `system`: when Herdr is behind other apps, the Mac shows it too (our Herdr 0.1.18-reuse.3 build; others ignore it),
-  // and clicking it goes to the agent. One per terminal: a newer ask replaces the older one.
+  // and clicking it goes to the agent. One per terminal: a newer ask replaces the older one. What rang is kept
+  // in shared ASKS_ALERTED (see ask.js), so the same ask never rings twice.
   alertAsks(rows) {
     if (!rows.length) return;
+    setShared(ASKS_ALERTED, withAlerted(shared(ASKS_ALERTED), rows));
     playSound("blocked");
     rows.forEach((row) => notify({ title: `${row.name} \u00b7 ${ASK_KINDS[row.askKind] ?? ASK_KINDS.action}`, body: row.askText, level: "warning",
       system: true, tag: `ask:${row.address}`, action: { name: "agent.focus", args: { terminal: row.address } } }));

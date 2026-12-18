@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load, clone } from "./helpers.mjs";
 
-const lib = () => load("fleet-spaces/ask.js", ["parseAsk", "activeAsk", "withAsks", "newAsks", "askFields"]);
+const lib = () => load("fleet-spaces/ask.js", ["parseAsk", "activeAsk", "withAsks", "newAsks", "askFields", "withAlerted"]);
 const queue = () => load("fleet-spaces/needs-you.js", ["waitingQueue", "waitingReason", "waitingSignature"]);
 const board = () => load("fleet-board/board-model.js", ["candidates", "boardRows", "sentence", "excerpt"]);
 
@@ -57,4 +57,31 @@ test("Each ask alerts once", async () => {
   assert.deepEqual(clone(newAsks([row("t1", 5), row("t2", 0)], []).map((r) => r.address)), ["t1"]);
   assert.deepEqual(clone(newAsks([row("t1", 5)], [row("t1", 5)])), [], "already alerted");
   assert.deepEqual(clone(newAsks([row("t1", 9)], [row("t1", 5)]).map((r) => r.address)), ["t1"], "a new ask from the same agent");
+});
+
+test("Each ask alerts once, even when it leaves the queue and comes back, or the view is rebuilt", async () => {
+  const { newAsks, withAlerted } = await lib();
+  const ask = { address: "t1", askAt: 500, askText: "Land it?", askKind: "action" };
+  // What the view keeps lives in shared state; this stands in for it, and nothing else carries over.
+  let stored;
+  const ring = (next, before) => { const rows = newAsks(next, before, stored); if (rows.length) stored = withAlerted(stored, rows); return clone(rows.map((r) => r.address)); };
+  assert.deepEqual(ring([ask], []), ["t1"], "first time: it rings");
+  assert.deepEqual(ring([ask], [ask]), [], "the same queue again: silent");
+  assert.deepEqual(ring([], [ask]), [], "it leaves the queue");
+  assert.deepEqual(ring([ask], []), [], "and comes back: still silent");
+  assert.deepEqual(ring([ask], undefined), [], "a reloaded or second view, with no queue of its own: still silent");
+  assert.deepEqual(ring([{ ...ask, askAt: 900 }], [ask]), ["t1"], "a remade ask (new time) rings");
+  assert.deepEqual(ring([{ address: "t2", askAt: 0, askText: "x" }], []), [], "no askAt: never an alert");
+  assert.deepEqual(clone(stored), ["t1@500", "t1@900"]);
+});
+
+test("The alerted list keeps the newest asks only", async () => {
+  const { withAlerted } = await lib();
+  const rows = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ address: "t", askAt: from + i + 1 }));
+  assert.deepEqual(clone(withAlerted(["t@1"], rows(1))), ["t@1"], "an ask already kept isn't added twice");
+  assert.deepEqual(clone(withAlerted(withAlerted([], rows(3)), rows(2, 3), 4)), ["t@2", "t@3", "t@4", "t@5"], "past the limit, the oldest goes");
+  assert.equal(withAlerted(null, rows(250)).length, 200);
+  const { newAsks } = await lib();
+  assert.deepEqual(clone(withAlerted({ bad: 1 }, rows(1))), ["t@1"], "a stored value that isn't a list reads as empty");
+  assert.equal(newAsks(rows(1), [], "junk").length, 1);
 });

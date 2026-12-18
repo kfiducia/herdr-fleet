@@ -34,8 +34,21 @@ export function withAsks(list, terms) {
 // The queue's rows carry the ask flat (askText, askKind, askAt), so a row compares by its values.
 export const askFields = (ask) => (ask ? { askText: ask.text, askKind: ask.kind, askAt: ask.at } : { askText: null, askKind: null, askAt: 0 });
 
-// The asks in `next` that `before` didn't have, by address and time: each one alerts once.
-export const newAsks = (next, before) => {
-  const seen = new Set((before ?? []).filter((r) => r.askAt).map((r) => `${r.address}@${r.askAt}`));
-  return (next ?? []).filter((r) => r.askAt && !seen.has(`${r.address}@${r.askAt}`));
+// One ask, by terminal and time: a remade ask has a new time, so it's a new key.
+export const askKey = (r) => `${r.address}@${r.askAt}`;
+
+// The asks already alerted, as askKeys in shared state: it outlives a mod reload and is the same for
+// every Spaces view, so an ask that leaves the queue and comes back, or a second view, stays silent.
+export const ASKS_ALERTED = "fleet.asks-alerted";
+const ALERTED_KEPT = 200;
+
+// The asks in `next` that weren't alerted yet: each one alerts once. `before` is the previous
+// queue; `alerted` (askKeys, an array or a Set) is every ask already rung.
+const keys = (v) => (Array.isArray(v) || v instanceof Set ? [...v] : []); // anything else in the store reads as nothing
+export const newAsks = (next, before, alerted = []) => {
+  const seen = new Set([...(before ?? []).filter((r) => r.askAt).map(askKey), ...keys(alerted)]);
+  return (next ?? []).filter((r) => r.askAt && !seen.has(askKey(r)));
 };
+
+// `alerted` with `rows` added, newest last, the oldest dropped past ALERTED_KEPT.
+export const withAlerted = (alerted, rows, max = ALERTED_KEPT) => [...new Set([...keys(alerted), ...(rows ?? []).map(askKey)])].slice(-max);
