@@ -19,7 +19,7 @@ test("An install that died with the new keys in place, retried from another wind
   await landed(other, f.home);
   const keys = await live();
   assert.equal(keys["cmd-d"], now["cmd-d"], "a shipped key follows the release");
-  assert.equal(keys["cmd-shift-w"], now["cmd-shift-w"], "a new key arrives");
+  assert.deepEqual(keys["cmd-shift-w"], now["cmd-shift-w"], "a new key arrives");
   assert.equal(keys["cmd-shift-o"], "mine.open", "your own key stays");
   assert.equal(updated(other.toasts).length, 1);
   assert.deepEqual(await stages(f.home), [], "the dead install's stage settled (its outcome stays for its own window to report)");

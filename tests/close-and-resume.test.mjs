@@ -47,12 +47,25 @@ test("⌘⇧W asks before the whole tab goes, counting its terminals and agents"
   assert.deepEqual(clone(confirmOverlay(a)), { mod: "fleet-confirm", kind: "dialog", width: 400, props: clone(a) }, "Fleet's confirm: ↩ confirms, Esc cancels, each shown on its button");
 });
 
-test("Fleet's keys bind ⌘W to close the column, ⇧⌘W the tab, and ⇧⌘R to Resume", async () => {
+test("Fleet's keys bind ⌘W to close the column and ⇧⌘W the tab, and name the command the menu should show", async () => {
   const { readFileSync } = await import("node:fs");
   const keys = JSON.parse(readFileSync(new URL("../fleet/keys.json", import.meta.url), "utf8"))["layout:fleet"];
-  assert.equal(keys["cmd-w"], "fleet-strip.close");
-  assert.equal(keys["cmd-shift-w"], "fleet-strip.close-tab");
+  assert.deepEqual(keys["cmd-w"], { command: "fleet-strip.close", hint: "pane.close" });
+  assert.deepEqual(keys["cmd-shift-w"], { command: "fleet-strip.close-tab", hint: "tab.close" });
   assert.equal(keys["cmd-shift-r"], "fleet-spaces.resume");
+});
+
+test("install promotes a close key still bound as Fleet shipped it, and leaves yours", () => {
+  const ships = { "layout:fleet": { "cmd-w": { command: "fleet-strip.close", hint: "pane.close" } } };
+  const asShipped = { "layout:fleet": { "cmd-w": "fleet-strip.close", "cmd-d": "mine.split" } };
+  const { keys, added } = mergeKeys(asShipped, ships);
+  assert.deepEqual(clone(keys["layout:fleet"]["cmd-w"]), { command: "fleet-strip.close", hint: "pane.close" },
+    "the same command, now with the menu's copy of it beside it");
+  assert.ok(added.includes("layout:fleet cmd-w (was fleet-strip.close)"), "the install report says which key moved");
+  assert.equal(keys["layout:fleet"]["cmd-d"], "mine.split", "a key of yours is not touched");
+  const yours = { "layout:fleet": { "cmd-w": { command: "mine.close", hint: "tab.close" } } };
+  assert.deepEqual(clone(mergeKeys(yours, ships).keys["layout:fleet"]), yours["layout:fleet"],
+    "a binding you wrote yourself is never rewritten, even when its hint looks wrong");
 });
 
 test("install brings new keys into a Fleet section you already have, and moves ⇧⌘W only if it is still as shipped", () => {

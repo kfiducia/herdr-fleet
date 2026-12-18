@@ -1,4 +1,5 @@
 // A family is one Keys-page row for nine actions that differ by a digit, shown and rebound as one chord with N in its place.
+import { command } from "./platform-linux-keys.js";
 export const GROUPS = [
   // bar: drawn as the tab bar itself (main.js `barKeys`).
   { name: "Panels", section: "layout:fleet", bar: true, actions: [
@@ -70,7 +71,7 @@ export const GROUPS = [
 // Herdr's own commands, on Herdr's keys; the Keys page leaves them out.
 export const HERDRS = /^(fleet-strip\.(new-right|new-down|close|close-tab|go-(left|right|up|down)|move-(left|right|up|down)|width|find)|fleet-spaces\.(space-\d|sidebar|new-here)|fleet-tabs\.tab-\d|mod\.open:fleet-help|terminal\.search)$/;
 
-export const ofRow = (row, action) => (row.family ? new RegExp(`^${row.family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[1-9]$`).test(action) : action === row.action);
+export const ofRow = (row, action) => (row.family ? new RegExp(`^${row.family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[1-9]$`).test(action) : command(action) === row.action);
 
 export function familyChords(chord) {
   if (!/[1-9]$/.test(chord)) return null;
@@ -79,12 +80,13 @@ export function familyChords(chord) {
 
 // The layout's own key wins over a global one, so a global clash is a note and a layout clash a change.
 export function conflictsOf(all, chord, action) {
-  return all.filter((k) => k.keys === chord && k.action !== action && k.action !== "terminal");
+  return all.filter((k) => k.keys === chord && command(k.action) !== command(action) && command(k.action) !== "terminal");
 }
 
 export function rebound(doc, section, { drop = [], set = {}, replaceAction = null }) {
   const out = JSON.parse(JSON.stringify(doc));
   const gone = new Set([...drop, ...Object.keys(set)]);
-  const kept = Object.entries(out[section] ?? {}).filter(([k, v]) => !gone.has(k) && !(replaceAction && v === replaceAction));
+  // A replaced binding goes whole, hint and all: the hint named what the key ran, and it doesn't now.
+  const kept = Object.entries(out[section] ?? {}).filter(([k, v]) => !gone.has(k) && !(replaceAction && command(v) === replaceAction));
   return { ...out, [section]: Object.fromEntries([...kept, ...Object.entries(set)]) };
 }

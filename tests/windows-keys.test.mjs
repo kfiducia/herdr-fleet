@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { shippedKeymap } from "../fleet/mods/fleet-panel/platform-keymap.js";
+import { command } from "../fleet/mods/fleet-settings/platform-linux-keys.js";
 
 const read = (file) => readFileSync(new URL(`../fleet/${file}`, import.meta.url), "utf8");
 
@@ -14,7 +15,10 @@ test("Windows keys cover exactly the shipped actions without Command, AltGr or p
   const source = read("keys.windows.json"), windows = JSON.parse(source), mac = JSON.parse(read("keys.json"));
   assert.deepEqual(Object.keys(windows), Object.keys(mac));
   for (const [section, bindings] of Object.entries(windows)) {
-    assert.deepEqual([...new Set(Object.values(bindings))].sort(), [...new Set(Object.values(mac[section]))].sort(), section);
+    // One action set for every platform. macOS writes two of them beside a hint, which only says
+    // what the menu may name the key by, so the comparison asks each binding what it runs.
+    const runs = (map) => [...new Set(Object.values(map).map(command))];
+    assert.deepEqual(runs(bindings).sort(), runs(mac[section]).sort(), section);
     for (const chord of Object.keys(bindings)) {
       const parts = chord.split("-");
       assert.ok(!parts.includes("cmd"), chord);
