@@ -54,12 +54,12 @@ export function misplacedTabs(sp, ps, repoAt, { skip = new Set() } = {}) {
     const place = tabs.find((x) => x.at && counts.get(x.at.place) === most)?.at.place ?? null;
     return { s, on, tabs, place, movable };
   });
-  // The first space you didn't name at each place takes that place's tabs, a later space's at the same place too:
-  // a space left at a place by its other tabs moving out joins the one already there, when that one's place is sure
-  // (all its folders known).
+  // The first space you didn't name at each place takes that place's tabs, and any later space at the same place
+  // joins it: while the later one is not on screen in any window, and when the first's place is sure (all its
+  // folders known). To keep two spaces at one repo, name one.
   const target = new Map(homes.filter((h) => h.place).toReversed().map((h) => [h.place, h.s.id]));
   const sure = new Set(homes.filter((h) => h.movable).map((h) => h.s.id));
-  const second = (s, place) => target.get(place) !== s.id && sure.has(target.get(place));
+  const second = (s, place) => target.get(place) !== s.id && sure.has(target.get(place)) && !s.active && !s.window;
   return homes.filter((h) => h.place && h.movable).flatMap(({ s, on, tabs, place }) => tabs
     .filter(({ t, at }) => at && (at.place !== place || second(s, place)) && !skip.has(t.id) && !shownTab(s, t))
     .map(({ t, at }) => ({ tab: t.id, from: s.id, to: target.get(at.place) ?? null, place: at.place, folder: at.repo || trim(at.cwd), machine: on })));

@@ -1441,7 +1441,7 @@ export default class Spaces extends RetryingView {
       for (const p of bare) label(p.terminal, STAY_LABEL, "1");
     }
     // Only the window in front places tabs: two windows' sidebars would race for the same tab.
-    if (this.repoTabs === false || !active || !sp.some((s) => (s.tabs?.length ?? 0) > 1)) { this.steadyTabs?.reset(); return; }
+    if (this.repoTabs === false || !active || (sp.length < 2 && !sp.some((s) => (s.tabs?.length ?? 0) > 1))) { this.steadyTabs?.reset(); return; }
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
     this.leftovers ??= new Leftovers();
