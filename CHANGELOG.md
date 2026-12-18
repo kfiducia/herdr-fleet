@@ -32,7 +32,7 @@ the branch's rules.
 
 ### Added
 
-- Projects groups sessions by the repo each one works in now. A session whose live folder is in another repo than its space's first tab moves to that repo's space after 30 seconds there, or to a new space for the repo, with its terminal still running. Before, every agent started at home piled into whichever space was open there and showed under that space's repo. Outside a repo each folder is a place of its own, so tabs in `~/notes` and `~/Downloads` end up in two spaces. Spaces you named, the tab you are looking at and a tab you moved to another space yourself stay put. It is on for everyone; Sort → "Move sessions to their repo" turns it off.
+- Projects groups sessions by the repo each one works in now. A space belongs where most of its tabs are; a session whose live folder has been in another repo for 30 seconds moves to that repo's space, or to a new space for the repo, with its terminal still running. Before, every agent started at home piled into whichever space was open there and showed under that space's repo. Outside a repo each folder is a place of its own, so tabs in `~/notes` and `~/Downloads` end up in two spaces. Left where they are: spaces you named, the tab you are looking at, a tab whose split panes are in different places, a tab you moved to another space yourself (remembered across restarts), folders outside your home folder and other computers' tabs. Only the window in front moves tabs. It is on for everyone; Sort → "Move sessions to their repo" turns it off.
 
 ### Fixed
 

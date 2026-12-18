@@ -47,7 +47,9 @@ import { agentHint } from "./conversation-at.js";
 import { heldOn } from "./conversation-on.js";
 import { land } from "./recent.js";
 import { ownTree, cwdIn } from "./own-tree.js";
-import { Repos, Steady, ByHand, misplacedTabs, tabFolders, moveInto, moveIntoNew } from "./repo-tabs.js";
+import { Repos, Steady, ByHand, Leftovers, misplacedTabs, moveInto, moveIntoNew, TEMP, STAY_LABEL } from "./repo-tabs.js";
+// Shared by every window's Spaces view: the tabs one of them just asked to move (repo-tabs.js ByHand).
+const REPO_MOVES = "fleet.repoMoves";
 import { SharedEdits, groupsOf } from "./shared-edits.js";
 import { tile } from "./tile.js";
 import { views, viewSwitch } from "./view-switch.js";
@@ -1411,32 +1413,41 @@ export default class Spaces extends RetryingView {
     const due = this.due(now, sp, ps, placesOf(sp, ps), active);
     if (due.size && this.shownView() === "spaces" && runs("sidebar.git", pieces(shared))) this.refreshGit(due, cx);
     if (now - (this.prunedAt ?? 0) > 30000) { this.prunedAt = now; this.prune(sp, now); }
-    if (this.repoTabs !== false) this.placeTabs(sp, ps, now, cx);
+    this.placeTabs(sp, ps, now, active, cx);
   }
 
   // Each session's tab to the space of the repo it works in now (repo-tabs.js). Moves into open spaces go at once;
   // a place with no space gets one, one at a time. A tab you moved yourself (Move to, or Herdr's own tab move)
   // stays where you put it.
-  placeTabs(sp, ps, now, cx) {
-    this.byHand ??= new ByHand();
-    const kept = this.byHand.look(sp, now);
-    // Only a space's second tab can be in the wrong space.
-    if (!sp.some((s) => (s.tabs?.length ?? 0) > 1)) return;
+  placeTabs(sp, ps, now, active, cx) {
+    // Tabs you move yourself are noted even while this is off, and kept on their terminals (STAY_LABEL).
+    this.byHand ??= new ByHand({ get: () => shared(REPO_MOVES), set: (v) => setShared(REPO_MOVES, v) });
+    for (const tab of this.byHand.look(sp, now)) for (const p of ps.filter((x) => x.tab === tab && x.terminal)) label(p.terminal, STAY_LABEL, "1");
+    // Only the window in front places tabs: two windows' sidebars would race for the same tab.
+    if (this.repoTabs === false || !active || !sp.some((s) => (s.tabs?.length ?? 0) > 1)) { this.steadyTabs?.reset(); return; }
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
-    const cwdOf = tabFolders(ps);
-    this.repos.ask(sp.flatMap((s) => (s.tabs ?? []).map((t) => cwdOf.get(t.id)).filter(Boolean).map((cwd) => [s.machine ?? null, cwd])), now).catch(() => {});
-    const skip = new Set([...kept, ...ps.filter((p) => p.terminal && this.chosenProject(p.terminal)).map((p) => p.tab)]);
+    this.leftovers ??= new Leftovers();
+    this.repos.ask(ps.filter((p) => p.cwd).map((p) => [sp.find((s) => s.tabs?.some((t) => t.id === p.tab))?.machine ?? null, p.cwd]), now).catch(() => {});
+    const stays = new Set(terminals().filter((k) => k.labels?.[STAY_LABEL]).map((k) => k.address));
+    const skip = new Set(ps.filter((p) => p.terminal && (stays.has(p.terminal) || this.chosenProject(p.terminal))).map((p) => p.tab));
     const due = this.steadyTabs.due(misplacedTabs(sp, ps, (on, cwd) => this.repos.at(on, cwd), { skip }), now);
-    for (const m of due.filter((x) => x.to)) { this.byHand.mine(m.tab, now); tryOr(() => moveInto(m)); this.steadyTabs.done(m.tab, now); }
+    for (const m of due.filter((x) => x.to)) {
+      if (tryOr(() => moveInto(m, () => this.byHand.mine(m.tab, now)), false)) this.steadyTabs.done(m.tab, now);
+    }
+    if (this.placingTab) return;
     const fresh = due.find((x) => !x.to);
-    if (!fresh || this.placingTab) return;
+    if (!fresh && !sp.some((s) => TEMP.test(s.name ?? ""))) { this.leftovers.forget(); return; }
     this.placingTab = true;
-    this.byHand.mine(fresh.tab, now);
-    this.steadyTabs.done(fresh.tab, now);
-    cx.spawn(async (cx) => {
-      try { await moveIntoNew(fresh, (ms) => cx.sleep(ms)); } catch { /* tried again after SETTLE_MS */ } finally { this.placingTab = false; }
-    });
+    if (fresh) this.steadyTabs.done(fresh.tab, now);
+    try {
+      cx.spawn(async (cx) => {
+        try {
+          if (fresh) await moveIntoNew(fresh, (ms) => cx.sleep(ms), { moving: () => this.byHand.mine(fresh.tab, Date.now()) });
+          else await this.leftovers.sweep(spaces(), now, false);
+        } catch { /* a failed move is tried again after SETTLE_MS; a leftover is swept next look */ } finally { this.placingTab = false; }
+      });
+    } catch { this.placingTab = false; }
   }
 
   trackReturn(sp, ps, active, now, cx) {

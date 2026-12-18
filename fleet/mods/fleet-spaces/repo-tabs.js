@@ -1,8 +1,8 @@
 // Fleet: a session's tab lives in the space of the repo it works in now, so the sidebar groups sessions by repo.
-// A space stands for the place of its first tab with a folder (placesOf); any other tab whose live folder is in
-// another repo moves to the space at that repo (tab.move keeps its terminals running), or to a new one. Outside a
-// repo the folder itself is the place. Spaces you named, the tab you are looking at and a session you moved by hand
-// stay where they are.
+// A space stands for the place most of its tabs are at; a tab whose live folder is at another place moves to the
+// space there (tab.move keeps its terminals running), or to a new one. A place is a repo (its top), else the folder
+// itself. Only folders inside home on this computer are read; the rest stay where they are, as do spaces you named,
+// the tab you are looking at, a tab whose panes disagree and a tab you moved yourself.
 import { spaces, panes, run, hc } from "herdr";
 import { exists } from "fs/promises";
 import { paths } from "./platform-paths.js";
@@ -11,43 +11,48 @@ import { retry, tryOr } from "./pure.js";
 // How long a tab must want the same place before it moves, and how long a moved tab then stays put.
 export const STEADY_MS = 30_000;
 export const SETTLE_MS = 120_000;
-// How long a folder's repo is trusted before git is asked again, and how many folders are asked per look.
+// How long a folder's repo is trusted before it is looked at again, and how many folders are looked at per look.
 export const REPO_TTL_MS = 60_000;
 const ASKS_PER_LOOK = 8;
+// A new space's temporary name, and how long one may keep it before a later look cleans it up.
+export const TEMP = /^fleet-repo-[a-z0-9]+$/;
+export const LEFTOVER_MS = 15_000;
+// On a terminal: you put its tab where it is, so it stays (kept across restarts).
+export const STAY_LABEL = "fleet.stay";
 
 const trim = (path) => (String(path ?? "").length > 1 ? paths.normalize(path) : String(path ?? ""));
 // One place: a repo (its top), else a folder outside any repo, on one machine.
 export const placeOf = (on, repo, cwd) => JSON.stringify(repo ? [on ?? null, "repo", trim(repo)] : [on ?? null, "folder", trim(cwd)]);
+const shownTab = (s, t) => Boolean(t?.active) && (Boolean(s?.active) || Boolean(s?.window));
 
-// Each tab's live folder: its first pane with one (as placesOf reads it).
-export function tabFolders(ps) {
-  return new Map(ps.filter((p) => p.cwd).toReversed().map((p) => [p.tab, p.cwd]));
-}
-
-// The tabs in a space that is not their place's, each with where it goes: `to` an open space at its place, or
-// null for a new space at `folder`. `repoAt(on, cwd)`: the repo top, "" outside one, undefined while not known
-// (that tab, or a space whose own place is not known, is left for a later look). `skip`: tab ids to leave alone.
+// The tabs not at their space's place, each with where it goes: `to` an open space at its place, or null for a new
+// space at `folder`. `repoAt(on, cwd)`: the repo top, "" outside one, undefined when not known or not to be read.
+// A tab is at a place when all its panes with a folder are; a space is at the place most of its tabs are (a tie:
+// the earliest tab's). A space with a tab whose place isn't known moves nothing. `skip`: tab ids to leave alone.
 export function misplacedTabs(sp, ps, repoAt, { skip = new Set() } = {}) {
-  const cwdOf = tabFolders(ps);
-  const known = (on, cwd) => { const repo = repoAt(on, cwd); return repo === undefined ? null : { repo, place: placeOf(on, repo, cwd) }; };
-  const homes = sp.map((s) => {
+  const placed = ps.filter((p) => p.cwd);
+  const cwds = new Map([...new Set(placed.map((p) => p.tab))].map((tab) => [tab, placed.filter((p) => p.tab === tab).map((p) => p.cwd)]));
+  const tabAt = (on, id) => {
+    const at = (cwds.get(id) ?? []).map((cwd) => { const repo = repoAt(on, cwd); return repo === undefined ? undefined : { repo, cwd, place: placeOf(on, repo, cwd) }; });
+    if (!at.length) return null;
+    if (at.some((x) => x === undefined)) return undefined;
+    return at.every((x) => x.place === at[0].place) ? at[0] : null;
+  };
+  const homes = sp.filter((s) => !s.named).map((s) => {
     const on = s.machine ?? null;
-    const anchor = (s.tabs ?? []).find((t) => cwdOf.get(t.id));
-    const at = anchor ? known(on, cwdOf.get(anchor.id)) : null;
-    return { s, on, anchor: anchor?.id ?? null, place: at?.place ?? null };
+    const tabs = (s.tabs ?? []).map((t) => ({ t, at: tabAt(on, t.id) }));
+    if (tabs.some((x) => x.at === undefined)) return { s, on, tabs, place: null };
+    const all = tabs.filter((x) => x.at).map((x) => x.at.place);
+    const counts = new Map(all.map((p) => [p, all.filter((q) => q === p).length]));
+    const most = Math.max(0, ...counts.values());
+    const place = tabs.find((x) => x.at && counts.get(x.at.place) === most)?.at.place ?? null;
+    return { s, on, tabs, place };
   });
   // The first space you didn't name at each place takes that place's tabs.
-  const target = new Map(homes.filter((h) => h.place && !h.s.named).toReversed().map((h) => [h.place, h.s.id]));
-  // Looking at it: the shown tab of a space a window shows.
-  const shown = (s, t) => t.active && (s.active || Boolean(s.window));
-  return homes.filter((h) => h.place && !h.s.named).flatMap(({ s, on, anchor, place }) => (s.tabs ?? [])
-    .filter((t) => t.id !== anchor && !skip.has(t.id) && !shown(s, t) && cwdOf.get(t.id))
-    .flatMap((t) => {
-      const cwd = cwdOf.get(t.id), at = known(on, cwd);
-      if (!at || at.place === place) return [];
-      const to = target.get(at.place) ?? null;
-      return [{ tab: t.id, from: s.id, to, place: at.place, folder: at.repo || trim(cwd), machine: on }];
-    }));
+  const target = new Map(homes.filter((h) => h.place).toReversed().map((h) => [h.place, h.s.id]));
+  return homes.filter((h) => h.place).flatMap(({ s, on, tabs, place }) => tabs
+    .filter(({ t, at }) => at && at.place !== place && !skip.has(t.id) && !shownTab(s, t))
+    .map(({ t, at }) => ({ tab: t.id, from: s.id, to: target.get(at.place) ?? null, place: at.place, folder: at.repo || trim(at.cwd), machine: on })));
 }
 
 // The moves whose tab has wanted the same place for STEADY_MS and has not moved in the last SETTLE_MS.
@@ -63,25 +68,29 @@ export class Steady {
     return list.filter((m) => now - next.get(m.tab).since >= STEADY_MS && !this.moved.has(m.tab));
   }
   done(tab, now) { this.moved.set(tab, now); this.wants.delete(tab); }
+  // Nothing to place: a wait starts over when there is again.
+  reset() { this.wants = new Map(); }
 }
 
 // Each folder's repo top: the nearest folder with a .git (a directory, or a worktree's file), found with the
 // runtime's own file checks, so the sidebar starts no process for it. Kept REPO_TTL_MS. Mods read inside home
 // only: home itself is never a repo here, as Herdr names spaces (a dotfiles repo would pull every session started
-// at home into it), and a folder outside home is a place of its own. Another computer's folders can't be read
-// from here: their tabs stay where they are.
+// at home into it), and a folder outside home, or on another computer, is not known: its tab stays where it is.
 export class Repos {
   constructor(home) { this.home = trim(home); this.known = new Map(); this.asking = new Set(); }
   inside(cwd) { return Boolean(this.home) && cwd !== this.home && paths.within(cwd, this.home); }
   at(on, cwd) {
     if (on) return undefined;
     const c = trim(cwd);
-    if (!this.inside(c)) return "";
-    return this.known.get(c)?.repo;
+    if (c === this.home) return "";
+    return this.inside(c) ? this.known.get(c)?.repo : undefined;
   }
-  // Looks again at this computer's folders in `wanted` ([on, cwd]) not known, or known for longer than REPO_TTL_MS.
+  // Looks again at this computer's folders in `wanted` ([on, cwd]) not known, or known for longer than REPO_TTL_MS;
+  // forgets folders no longer wanted.
   async ask(wanted, now = Date.now()) {
     const local = [...new Set(wanted.filter(([on]) => !on).map(([, cwd]) => trim(cwd)))].filter((c) => this.inside(c));
+    const live = new Set(local);
+    for (const c of this.known.keys()) if (!live.has(c)) this.known.delete(c);
     const due = local.filter((c) => !this.asking.has(c) && !(now - (this.known.get(c)?.at ?? -Infinity) < REPO_TTL_MS)).slice(0, ASKS_PER_LOOK);
     await Promise.all(due.map(async (c) => {
       this.asking.add(c);
@@ -100,19 +109,22 @@ export class Repos {
 export function stillMovable(sp, tab, from) {
   const s = sp.find((x) => x.id === from);
   const t = s?.tabs?.find((x) => x.id === tab);
-  return Boolean(t) && !(t.active && (s.active || Boolean(s.window)));
+  return Boolean(t) && !shownTab(s, t);
 }
 
-// A tab into an open space, after the others.
-export function moveInto(m) {
-  if (stillMovable(spaces(), m.tab, m.from)) run("tab.move", { id: m.tab, space: m.to });
+// A tab into an open space, after the others. Whether it was asked to move; `moving()` is called just before.
+export function moveInto(m, moving = () => {}) {
+  if (!stillMovable(spaces(), m.tab, m.from)) return false;
+  moving();
+  run("tab.move", { id: m.tab, space: m.to });
+  return true;
 }
 
 // A tab into a new space at its place: the space is made with a shell (Herdr makes none empty), the tab goes
 // first, and the shell's tab closes only while it is provably untouched. Whatever happens, the space gives up its
-// temporary name, so it is called after where its first terminal is, and one left with only its untouched shell
-// closes. `sleep(ms)`: the caller's timer.
-export async function moveIntoNew(m, sleep) {
+// temporary name, so it is called after where its first terminal is. `sleep(ms)`: the caller's timer; `moving()`:
+// called just before the tab is asked to move.
+export async function moveIntoNew(m, sleep, { moving = () => {} } = {}) {
   const tmp = `fleet-repo-${Math.random().toString(36).slice(2, 8)}`;
   const had = new Set(spaces().map((s) => s.id));
   const ours = () => spaces().find((s) => !had.has(s.id) && s.name === tmp) ?? null;
@@ -121,48 +133,68 @@ export async function moveIntoNew(m, sleep) {
     const made = await retry(50, async () => { await sleep(100); return ours(); }, { done: Boolean });
     if (!made) throw new Error("Herdr did not make the space");
     if (!stillMovable(spaces(), m.tab, m.from)) throw new Error("the tab moved, closed or is shown now");
+    moving();
     run("tab.move", { id: m.tab, space: made.id, index: 1 });
     const landed = await retry(30, async () => { await sleep(100); return spaces().find((s) => s.id === made.id)?.tabs?.some((t) => t.id === m.tab) ?? false; }, { done: Boolean });
     if (!landed) throw new Error("the tab did not move");
     return made.id;
   } finally {
-    // A space Herdr made late is found by its temporary name too.
     const left = ours();
-    if (left) {
-      run("space.rename", { id: left.id, name: "" });
-      const starter = (left.tabs ?? []).find((t) => t.id !== m.tab);
-      if (starter && (await untouched(starter.id))) run("tab.close", { id: starter.id });
-    }
+    if (left) await tidy(left, { keep: m.tab, folder: m.folder });
   }
 }
 
-// A tab with one pane whose shell is in front and has run nothing: nobody has used it. Anything not known is used.
-async function untouched(tabId) {
+// A space made for a move: its temporary name goes, and its starter shell closes while provably untouched.
+async function tidy(space, { keep = null, folder = null } = {}) {
+  run("space.rename", { id: space.id, name: "" });
+  const starter = (space.tabs ?? []).find((t) => t.id !== keep);
+  if (starter && (await untouched(space.id, starter.id, folder))) run("tab.close", { id: starter.id });
+}
+
+// Spaces still called by a temporary name LEFTOVER_MS after first seen (Herdr made one late, or a step failed),
+// tidied: renamed, and their starter closed while untouched in the space's own folder.
+export class Leftovers {
+  constructor() { this.seen = new Map(); }
+  // `busy`: a move is making one now. How many were tidied.
+  async sweep(sp, now, busy) {
+    const temp = sp.filter((s) => TEMP.test(s.name ?? "") && s.named);
+    this.seen = new Map(temp.map((s) => [s.id, this.seen.get(s.id) ?? now]));
+    if (busy) return 0;
+    const due = temp.filter((s) => now - this.seen.get(s.id) >= LEFTOVER_MS);
+    this.seen = new Map([...this.seen].filter(([id]) => !due.some((s) => s.id === id)));
+    await Promise.all(due.map((s) => tidy(s, { folder: s.folder || null })));
+    return due.length;
+  }
+  forget() { this.seen = new Map(); }
+}
+
+// A tab nobody has used: one pane, its shell in front with no turn run, still in the folder it started in, in a
+// space nobody is looking at. Read again after asking the core, as you may have come to it meanwhile. Anything
+// not known counts as used, the folder it started in too.
+async function untouched(spaceId, tabId, folder) {
   const ps = panes().filter((q) => q.tab === tabId);
-  if (ps.length !== 1 || !ps[0].terminal) return false;
+  if (!folder || ps.length !== 1 || !ps[0].terminal) return false;
   const got = await hc(["get", ps[0].terminal, "--json"]).catch(() => null);
   const x = got?.code === 0 ? tryOr(() => JSON.parse(got.stdout)) : null;
-  return Boolean(x) && x.state === "live" && Boolean(x.pid) && x.foreground?.pid === x.pid && !x.turn;
+  if (!x || x.state !== "live" || !x.pid || x.foreground?.pid !== x.pid || x.turn) return false;
+  if (trim(x.foreground?.cwd ?? "") !== trim(folder)) return false;
+  const s = spaces().find((w) => w.id === spaceId);
+  return Boolean(s?.tabs?.some((t) => t.id === tabId)) && !s.active && !s.window;
 }
 
 // Tabs you moved to another space yourself (Herdr's own tab move, a drag): a tab seen in one space and later in
-// another that this mod did not move. They stay where you put them while they live.
+// another that no Spaces view moved. `ours` is shared by every window's Spaces view ({get, set}: tab id to when it
+// was asked to move), so one window's move is not taken for yours by another. Returns the tabs newly seen moved.
 export class ByHand {
-  constructor() { this.at = new Map(); this.kept = new Set(); this.ours = new Map(); }
-  // Ours: a move this mod made (or tried), so its new space is not taken for yours. A move to a new space lands
-  // seconds later: it stays ours until seen, or for STEADY_MS.
-  mine(tab, now) { this.ours.set(tab, now); }
+  constructor(ours) { this.at = new Map(); this.ours = ours; }
+  mine(tab, now) { this.ours.set({ ...(this.ours.get() ?? {}), [tab]: now }); }
   look(sp, now) {
+    const was = this.ours.get() ?? {};
+    const fresh = Object.fromEntries(Object.entries(was).filter(([, at]) => now - at < STEADY_MS));
+    if (Object.keys(fresh).length !== Object.keys(was).length) this.ours.set(fresh);
     const where = new Map(sp.flatMap((s) => (s.tabs ?? []).map((t) => [t.id, s.id])));
-    for (const [tab, space] of where) {
-      const was = this.at.get(tab);
-      if (!was || was === space) continue;
-      if (this.ours.has(tab)) this.ours.delete(tab);
-      else this.kept.add(tab);
-    }
-    for (const [tab, at] of this.ours) if (now - at >= STEADY_MS) this.ours.delete(tab);
-    for (const tab of this.kept) if (!where.has(tab)) this.kept.delete(tab);
+    const moved = [...where].filter(([tab, space]) => this.at.has(tab) && this.at.get(tab) !== space && !(tab in fresh)).map(([tab]) => tab);
     this.at = where;
-    return this.kept;
+    return moved;
   }
 }
