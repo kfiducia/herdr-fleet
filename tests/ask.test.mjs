@@ -58,3 +58,17 @@ test("Each ask alerts once", async () => {
   assert.deepEqual(clone(newAsks([row("t1", 5)], [row("t1", 5)])), [], "already alerted");
   assert.deepEqual(clone(newAsks([row("t1", 9)], [row("t1", 5)]).map((r) => r.address)), ["t1"], "a new ask from the same agent");
 });
+
+test("Each ask alerts once, even when the queue is rebuilt from nothing (a mod reload)", async () => {
+  const { newAsks } = await lib();
+  const ask = { address: "t1", askAt: 500, askText: "Land it?", askKind: "action" };
+  const next = [ask];
+  const alerted = new Set();
+  const first = newAsks(next, [], alerted);
+  assert.deepEqual(clone(first.map((r) => r.address)), ["t1"]);
+  first.forEach((r) => alerted.add(`${r.address}@${r.askAt}`));
+  assert.deepEqual(newAsks(next, next, alerted), [], "the same ask again: silent");
+  assert.deepEqual(newAsks(next, [], alerted), [], "the queue came back after a reload: still silent");
+  assert.deepEqual(newAsks(next, [{ address: "t1", askAt: 400 }], new Set()), [ask], "a remade ask (new time) alerts again");
+  assert.deepEqual(newAsks([{ address: "t1", askAt: 0, askText: "x" }], next, alerted).length, 0, "no askAt: never an alert");
+});

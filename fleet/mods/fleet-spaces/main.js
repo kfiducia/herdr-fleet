@@ -964,18 +964,25 @@ export default class Spaces extends RetryingView {
     if (sameQueue(next, previous)) return previous;
     this.needsQueue = next;
     setShared(NEEDS_YOU, next);
-    this.alertAsks(newAsks(next.rows, previous?.rows));
+    this.alertAsks(newAsks(next.rows, previous?.rows, this.alertedAsks));
     return this.needsQueue;
   }
 
-  // Fleet: an agent that asked with herdr-ask alerts once, as Herdr does for a blocked one: the sound, and a toast that goes to it.
+  // Fleet: an agent that asked with herdr-ask alerts once per ask, as Herdr does for a blocked one: the sound, and a toast that goes to it.
   // `system`: when Herdr is behind other apps, the Mac shows it too (our Herdr 0.1.18-reuse.3 build; others ignore it),
-  // and clicking it goes to the agent. One per terminal: a newer ask replaces the older one.
+  // and clicking it goes to the agent. One per terminal: a newer ask replaces the older one. `alertedAsks`
+  // keeps what this mod run has alerted (ask.js's newAsks consults it too), so a queue rebuilt from a lost
+  // `needsQueue` (a mod reload) can't ring the same ask twice.
+  alertedAsks = new Set();
+
   alertAsks(rows) {
     if (!rows.length) return;
     playSound("blocked");
-    rows.forEach((row) => notify({ title: `${row.name} \u00b7 ${ASK_KINDS[row.askKind] ?? ASK_KINDS.action}`, body: row.askText, level: "warning",
-      system: true, tag: `ask:${row.address}`, action: { name: "agent.focus", args: { terminal: row.address } } }));
+    rows.forEach((row) => {
+      this.alertedAsks.add(`${row.address}@${row.askAt}`);
+      notify({ title: `${row.name} \u00b7 ${ASK_KINDS[row.askKind] ?? ASK_KINDS.action}`, body: row.askText, level: "warning",
+        system: true, tag: `ask:${row.address}`, action: { name: "agent.focus", args: { terminal: row.address } } });
+    });
   }
 
   jumpNeeds(row, cx, rows = this.refreshNeeds().rows) {

@@ -34,8 +34,10 @@ export function withAsks(list, terms) {
 // The queue's rows carry the ask flat (askText, askKind, askAt), so a row compares by its values.
 export const askFields = (ask) => (ask ? { askText: ask.text, askKind: ask.kind, askAt: ask.at } : { askText: null, askKind: null, askAt: 0 });
 
-// The asks in `next` that `before` didn't have, by address and time: each one alerts once.
-export const newAsks = (next, before) => {
+// The asks in `next` that weren't alerted yet: each one alerts once. `before` is the previous
+// queue; `alerted` (a Set of address@askAt, when the caller keeps one) also counts, so a queue
+// rebuilt after a mod reload doesn't re-alert asks it already rang.
+export const newAsks = (next, before, alerted = new Set()) => {
   const seen = new Set((before ?? []).filter((r) => r.askAt).map((r) => `${r.address}@${r.askAt}`));
-  return (next ?? []).filter((r) => r.askAt && !seen.has(`${r.address}@${r.askAt}`));
+  return (next ?? []).filter((r) => r.askAt && !seen.has(`${r.address}@${r.askAt}`) && !alerted.has(`${r.address}@${r.askAt}`));
 };
