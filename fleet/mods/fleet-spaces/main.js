@@ -1422,18 +1422,21 @@ export default class Spaces extends RetryingView {
   placeTabs(sp, ps, now, active, cx) {
     // Tabs you move yourself are noted even while this is off, and kept on their terminals (STAY_LABEL).
     this.byHand ??= new ByHand({ get: () => shared(REPO_MOVES), set: (v) => setShared(REPO_MOVES, v) });
-    for (const tab of this.byHand.look(sp, now)) for (const p of ps.filter((x) => x.tab === tab && x.terminal)) label(p.terminal, STAY_LABEL, "1");
+    const byHand = this.byHand.look(sp, now);
+    for (const tab of byHand) for (const p of ps.filter((x) => x.tab === tab && x.terminal)) label(p.terminal, STAY_LABEL, "1");
     // Only the window in front places tabs: two windows' sidebars would race for the same tab.
     if (this.repoTabs === false || !active || !sp.some((s) => (s.tabs?.length ?? 0) > 1)) { this.steadyTabs?.reset(); return; }
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
     this.leftovers ??= new Leftovers();
     this.repos.ask(ps.filter((p) => p.cwd).map((p) => [sp.find((s) => s.tabs?.some((t) => t.id === p.tab))?.machine ?? null, p.cwd]), now).catch(() => {});
+    // A tab you just moved stays this look too: its label is still on its way to the core.
+    this.handPlaced = new Set([...(this.handPlaced ?? []), ...byHand].filter((tab) => sp.some((s) => s.tabs?.some((t) => t.id === tab))));
     const stays = new Set(terminals().filter((k) => k.labels?.[STAY_LABEL]).map((k) => k.address));
-    const skip = new Set(ps.filter((p) => p.terminal && (stays.has(p.terminal) || this.chosenProject(p.terminal))).map((p) => p.tab));
+    const skip = new Set([...this.handPlaced, ...ps.filter((p) => p.terminal && (stays.has(p.terminal) || this.chosenProject(p.terminal))).map((p) => p.tab)]);
     const due = this.steadyTabs.due(misplacedTabs(sp, ps, (on, cwd) => this.repos.at(on, cwd), { skip }), now);
     for (const m of due.filter((x) => x.to)) {
-      if (tryOr(() => moveInto(m, () => this.byHand.mine(m.tab, now)), false)) this.steadyTabs.done(m.tab, now);
+      if (tryOr(() => moveInto(m, () => this.byHand.mine(m.tab, now, m.to)), false)) this.steadyTabs.done(m.tab, now);
     }
     if (this.placingTab) return;
     const fresh = due.find((x) => !x.to);
@@ -1443,8 +1446,8 @@ export default class Spaces extends RetryingView {
     try {
       cx.spawn(async (cx) => {
         try {
-          if (fresh) await moveIntoNew(fresh, (ms) => cx.sleep(ms), { moving: () => this.byHand.mine(fresh.tab, Date.now()) });
-          else await this.leftovers.sweep(spaces(), now, false);
+          if (fresh) await moveIntoNew(fresh, (ms) => cx.sleep(ms), { moving: (to) => this.byHand.mine(fresh.tab, Date.now(), to) });
+          else this.leftovers.sweep(spaces(), now, false);
         } catch { /* a failed move is tried again after SETTLE_MS; a leftover is swept next look */ } finally { this.placingTab = false; }
       });
     } catch { this.placingTab = false; }

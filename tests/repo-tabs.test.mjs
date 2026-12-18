@@ -101,6 +101,10 @@ test("Repos: the nearest .git up to home, never home itself, nothing outside hom
   const before = looked.length;
   await r.ask([[null, "/home/me/app/src/x"]], 1000);
   assert.equal(looked.length, before, "a folder looked at recently is not looked at again");
+  const { Repos: Shut } = await load("fleet-spaces/repo-tabs.js", ["Repos"], { exists: async () => { throw new Error("not allowed"); } });
+  const shut = new Shut("/home/me");
+  await shut.ask([[null, "/home/me/Documents/app/src"]], 0);
+  assert.equal(shut.at(null, "/home/me/Documents/app/src"), undefined, "a folder that can't be read is not known, so it is not split from its repo");
 });
 
 // A small Herdr: spaces with tabs, each tab one pane whose terminal answers `hc get` from `term`.
@@ -141,13 +145,20 @@ test("A new space: the tab goes first, the space loses its temporary name and it
   assert.deepEqual(clone(state.spaces.find((s) => s.id === "new1")), space("new1", [tab("b")], { name: "auto" }));
 });
 
-test("A move that fails still renames the space it made and closes its untouched shell: no fleet-repo-* left", async () => {
+test("A move that fails still renames the space it made, and closes nothing: no fleet-repo-* left, no shell lost", async () => {
   const { state, host } = fakeHerdr({ moveLands: false });
   const { moveIntoNew } = await mover(host);
   await assert.rejects(moveIntoNew(MOVE, sleep), /did not move/);
-  assert.deepEqual(names(state.calls), FULL_RUN);
+  assert.deepEqual(names(state.calls), ["space.new", "tab.move", "space.rename"]);
   assert.equal(state.spaces.find((s) => s.id === "new1").named, false);
   assert.equal(state.spaces.find((s) => s.id === "home").tabs.length, 2, "your tab is where it was");
+});
+
+test("Only the starter closes, and only beside the tab that landed: a third tab in the space keeps both", async () => {
+  const crowded = fakeHerdr();
+  crowded.host.run = ((inner) => (name, args) => { inner(name, args); if (name === "tab.move") crowded.state.spaces.find((s) => s.id === "new1").tabs.push(tab("yours")); })(crowded.host.run);
+  await (await mover(crowded.host)).moveIntoNew(MOVE, sleep);
+  assert.deepEqual(names(crowded.state.calls), ["space.new", "tab.move", "space.rename"]);
 });
 
 test("A tab you clicked while the space was being made is not moved, and a shell anyone touched is never closed", async () => {
@@ -177,7 +188,7 @@ test("A move into an open space is asked again: a tab shown now stays", async ()
   assert.deepEqual(asked, ["b"], "a skipped move is not noted as one");
 });
 
-test("The starter shell stays when you came to its space, and a leftover temporary space is tidied later", async () => {
+test("The starter shell stays when you came to its space, and a leftover temporary space is renamed later, once, closing nothing", async () => {
   const shown = fakeHerdr();
   shown.host.run = ((inner) => (name, args) => { inner(name, args); if (name === "tab.move") shown.state.spaces.find((s) => s.id === "new1").active = true; })(shown.host.run);
   await (await mover(shown.host)).moveIntoNew(MOVE, sleep);
@@ -187,11 +198,13 @@ test("The starter shell stays when you came to its space, and a leftover tempora
   state.spaces.push(space("late", [tab("s9")], { name: "fleet-repo-ab12cd", named: true, folder: "/Users/me/other" }));
   state.spaces.push(space("late2", [tab("s8")], { name: "fleet-repo-cd34ef", named: true, folder: "/Users/me/app" }));
   const seen = new Leftovers();
-  assert.equal(await seen.sweep(clone(state.spaces), 0, false), 0, "just seen: a move may still be making it");
-  assert.equal(await seen.sweep(clone(state.spaces), LEFTOVER_MS, true), 0, "a move is busy");
-  assert.equal(await seen.sweep(clone(state.spaces), LEFTOVER_MS, false), 2);
-  assert.deepEqual(clone(state.calls), [["space.rename", { id: "late", name: "" }], ["space.rename", { id: "late2", name: "" }], ["tab.close", { id: "s8" }]],
-    "both renamed; only the shell still where its space starts terminals closes");
+  assert.equal(seen.sweep(clone(state.spaces), 0, false), 0, "just seen: a move may still be making it");
+  assert.equal(seen.sweep(clone(state.spaces), LEFTOVER_MS, true), 0, "a move is busy");
+  const before = clone(state.spaces);
+  assert.equal(seen.sweep(before, LEFTOVER_MS, false), 2);
+  assert.deepEqual(clone(state.calls), [["space.rename", { id: "late", name: "" }], ["space.rename", { id: "late2", name: "" }]],
+    "both renamed; their tabs stay, as a leftover space can't tell its shell from yours");
+  assert.equal(seen.sweep(before, 2 * LEFTOVER_MS, false), 0, "a name that didn't go is not asked again");
   assert.equal(state.spaces.find((s) => s.id === "late").named, false);
 });
 
@@ -212,20 +225,60 @@ test("A tab whose panes are at different places stays, and so does every tab of 
 });
 
 test("ByHand: a tab moved by none of the windows' sidebars is yours; theirs, even late, are not", async () => {
-  const { ByHand, STEADY_MS } = await load("fleet-spaces/repo-tabs.js", ["ByHand", "STEADY_MS"]);
+  const { ByHand, OURS_MS } = await load("fleet-spaces/repo-tabs.js", ["ByHand", "OURS_MS"]);
   const store = { v: undefined };
   const ours = { get: () => store.v, set: (v) => { store.v = v; } };
   const h = new ByHand(ours), other = new ByHand(ours);
   const at = (pairs) => pairs.map(([id, tabs]) => space(id, tabs.map((t) => tab(t))));
   const before = at([["s1", ["a", "b"]], ["s2", ["c"]]]);
   h.look(before, 0); other.look(before, 0);
-  other.mine("b", 0);
+  other.mine("b", 0, "s2");
   h.look(before, 1000);
   const after = at([["s1", ["a"]], ["s2", ["c", "b"]]]);
   assert.deepEqual(clone(h.look(after, 3000)), [], "another window's move, landed a look later");
   assert.deepEqual(clone(other.look(after, 3000)), []);
-  assert.deepEqual(clone(h.look(at([["s1", ["a", "c"]], ["s2", ["b"]]]), 4000)), ["c"], "you dragged c");
-  other.mine("a", 5000);
-  h.look(at([["s1", ["a", "c"]], ["s2", ["b"]]]), 5000 + STEADY_MS);
-  assert.deepEqual(clone(h.look(at([["s2", ["b", "a"]], ["s1", ["c"]]]), 6000 + STEADY_MS)), ["a"], "asked long ago: a move now is yours");
+  assert.deepEqual(clone(h.look(at([["s1", ["a", "c", "b"]]]), 4000)), ["c", "b"], "you dragged c, and dragged b back right after: both yours");
+  other.mine("a", 5000, "s2");
+  h.look(at([["s1", ["a", "c"]], ["s2", ["b"]]]), 5000 + OURS_MS);
+  assert.deepEqual(clone(h.look(at([["s2", ["b", "a"]], ["s1", ["c"]]]), 6000 + OURS_MS)), ["a"], "asked long ago: a move now is yours");
+});
+
+// The sidebar's own placeTabs, over a small Herdr whose repos are already known.
+async function sidebar(spacesNow) {
+  const state = { calls: [], labels: [], store: {}, spaces: spacesNow };
+  const { Spaces } = await load("fleet-spaces/main.js", ["Spaces"], {
+    spaces: () => clone(state.spaces), panes: () => [], terminals: () => [],
+    shared: (k) => state.store[k], setShared: (k, v) => { state.store[k] = v; },
+    run: (name, args) => state.calls.push([name, args]),
+    hc: async (args) => { state.labels.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    home: () => HOME,
+  });
+  const view = new Spaces();
+  Object.assign(view, { repoTabs: true, repos: { ask: async () => 0, at: repoAt }, chosenProject: () => null });
+  const look = (now, active = true) => {
+    const sp = clone(state.spaces);
+    const ps = sp.flatMap((s) => s.tabs.map((t) => pane(t.id, t.cwd)));
+    view.placeTabs(sp, ps, now, active, { spawn() { throw new Error("no new space in this test"); }, sleep: async () => {} });
+  };
+  return { state, view, look };
+}
+
+test("placeTabs: only the window in front moves, and a tab you just dragged is not moved back on the same look", async () => {
+  const { STEADY_MS } = await lib();
+  const start = () => [space("home", [tab("a", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })]), space("fleet", [tab("c", { cwd: "/Users/me/fleet" })]), space("app2", [tab("d", { cwd: "/Users/me/app" })])];
+  const behind = await sidebar(start());
+  behind.look(0, false); behind.look(STEADY_MS, false);
+  assert.deepEqual(behind.state.calls, [], "a window behind moves nothing");
+  const front = await sidebar(start());
+  front.look(0); front.look(STEADY_MS);
+  assert.deepEqual(clone(front.state.calls), [["tab.move", { id: "b", space: "fleet" }]], "b has been in fleet for 30 s");
+  const yours = await sidebar(start());
+  yours.look(0);
+  yours.state.spaces = [space("home", [tab("a", { cwd: "/Users/me/app" })]), space("fleet", [tab("c", { cwd: "/Users/me/fleet" })]), space("app2", [tab("d", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })])];
+  yours.look(STEADY_MS);
+  assert.deepEqual(yours.state.calls, [], "you put b beside d: it stays, though it waited long enough");
+  assert.deepEqual(clone(yours.state.labels), [["label", "t-b", "fleet.stay=1"]]);
+  const lone = await sidebar([space("home", [tab("a", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })])]);
+  lone.look(0); lone.look(STEADY_MS);
+  assert.equal(lone.view.placingTab, false, "b needs a new space; a spawn that throws does not leave that stuck as busy");
 });

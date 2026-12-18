@@ -16,9 +16,11 @@ export const REPO_TTL_MS = 60_000;
 const ASKS_PER_LOOK = 8;
 // A new space's temporary name, and how long one may keep it before a later look cleans it up.
 export const TEMP = /^fleet-repo-[a-z0-9]+$/;
-export const LEFTOVER_MS = 15_000;
+export const LEFTOVER_MS = 60_000;
 // On a terminal: you put its tab where it is, so it stays (kept across restarts).
 export const STAY_LABEL = "fleet.stay";
+// How long a move a Spaces view asked for is not taken for yours: long enough for a slow window to see it land.
+export const OURS_MS = 5 * 60_000;
 
 const trim = (path) => (String(path ?? "").length > 1 ? paths.normalize(path) : String(path ?? ""));
 // One place: a repo (its top), else a folder outside any repo, on one machine.
@@ -98,9 +100,13 @@ export class Repos {
     }));
     return due.length;
   }
+  // The repo top, "" for none, or undefined when a folder could not be read (a protected folder, a link the runtime
+  // refuses): kept as not known, so its tab stays where it is, and asked again after REPO_TTL_MS.
   async topOf(dir) {
     if (!this.inside(dir)) return "";
-    return (await exists(paths.join(dir, ".git")).catch(() => false)) ? dir : this.topOf(paths.dirname(dir));
+    const there = await exists(paths.join(dir, ".git")).catch(() => undefined);
+    if (there === undefined) return undefined;
+    return there ? dir : this.topOf(paths.dirname(dir));
   }
 }
 
@@ -121,48 +127,55 @@ export function moveInto(m, moving = () => {}) {
 }
 
 // A tab into a new space at its place: the space is made with a shell (Herdr makes none empty), the tab goes
-// first, and the shell's tab closes only while it is provably untouched. Whatever happens, the space gives up its
-// temporary name, so it is called after where its first terminal is. `sleep(ms)`: the caller's timer; `moving()`:
-// called just before the tab is asked to move.
+// first, and the shell closes only once the tab has landed beside it and while the shell is provably untouched.
+// Whatever happens, the space gives up its temporary name, so it is called after where its first terminal is.
+// `sleep(ms)`: the caller's timer; `moving(space)`: called just before the tab is asked to move there.
 export async function moveIntoNew(m, sleep, { moving = () => {} } = {}) {
   const tmp = `fleet-repo-${Math.random().toString(36).slice(2, 8)}`;
   const had = new Set(spaces().map((s) => s.id));
   const ours = () => spaces().find((s) => !had.has(s.id) && s.name === tmp) ?? null;
   run("space.new", { name: tmp, folder: m.folder, machine: m.machine ?? "", focus: false });
-  try {
-    const made = await retry(50, async () => { await sleep(100); return ours(); }, { done: Boolean });
-    if (!made) throw new Error("Herdr did not make the space");
-    if (!stillMovable(spaces(), m.tab, m.from)) throw new Error("the tab moved, closed or is shown now");
-    moving();
-    run("tab.move", { id: m.tab, space: made.id, index: 1 });
-    const landed = await retry(30, async () => { await sleep(100); return spaces().find((s) => s.id === made.id)?.tabs?.some((t) => t.id === m.tab) ?? false; }, { done: Boolean });
-    if (!landed) throw new Error("the tab did not move");
-    return made.id;
-  } finally {
-    const left = ours();
-    if (left) await tidy(left, { keep: m.tab, folder: m.folder });
+  const r = await steps(m, sleep, moving, ours);
+  const left = ours();
+  if (left) run("space.rename", { id: left.id, name: "" });
+  // Only the starter, only beside the tab that landed: a space you can't tell apart keeps every tab.
+  const space = spaces().find((s) => s.id === r.made?.id);
+  const ids = (space?.tabs ?? []).map((t) => t.id).toSorted();
+  const pair = [m.tab, r.starter].toSorted();
+  if (r.landed && r.starter && ids.length === 2 && ids[0] === pair[0] && ids[1] === pair[1] && (await untouched(space.id, r.starter, m.folder))) {
+    run("tab.close", { id: r.starter });
   }
+  if (r.error) throw r.error;
+  return r.made.id;
 }
 
-// A space made for a move: its temporary name goes, and its starter shell closes while provably untouched.
-async function tidy(space, { keep = null, folder = null } = {}) {
-  run("space.rename", { id: space.id, name: "" });
-  const starter = (space.tabs ?? []).find((t) => t.id !== keep);
-  if (starter && (await untouched(space.id, starter.id, folder))) run("tab.close", { id: starter.id });
+// moveIntoNew's steps, which never throw: how far they got ({made, starter, landed}) and what stopped them.
+async function steps(m, sleep, moving, ours) {
+  const made = await retry(50, async () => { await sleep(100); return ours(); }, { done: Boolean }).catch(() => null);
+  if (!made) return { error: new Error("Herdr did not make the space") };
+  // The shell Herdr made the space with: the only tab of the space before ours is asked in.
+  const starter = made.tabs?.length === 1 ? made.tabs[0].id : null;
+  if (!stillMovable(spaces(), m.tab, m.from)) return { made, starter, error: new Error("the tab moved, closed or is shown now") };
+  try {
+    moving(made.id);
+    run("tab.move", { id: m.tab, space: made.id, index: 1 });
+  } catch (error) { return { made, starter, error }; }
+  const landed = await retry(30, async () => { await sleep(100); return spaces().find((s) => s.id === made.id)?.tabs?.some((t) => t.id === m.tab) ?? false; }, { done: Boolean }).catch(() => false);
+  return { made, starter, landed, error: landed ? null : new Error("the tab did not move") };
 }
 
-// Spaces still called by a temporary name LEFTOVER_MS after first seen (Herdr made one late, or a step failed),
-// tidied: renamed, and their starter closed while untouched in the space's own folder.
+// Spaces still called by a temporary name LEFTOVER_MS after first seen (Herdr made one late, or a step failed):
+// renamed, once each. Never closes a tab: a leftover space can't tell its shell from one of yours.
 export class Leftovers {
-  constructor() { this.seen = new Map(); }
-  // `busy`: a move is making one now. How many were tidied.
-  async sweep(sp, now, busy) {
-    const temp = sp.filter((s) => TEMP.test(s.name ?? "") && s.named);
+  constructor() { this.seen = new Map(); this.renamed = new Set(); }
+  // `busy`: a move is making one now. How many were renamed.
+  sweep(sp, now, busy) {
+    const temp = sp.filter((s) => TEMP.test(s.name ?? "") && s.named && !this.renamed.has(s.id));
     this.seen = new Map(temp.map((s) => [s.id, this.seen.get(s.id) ?? now]));
     if (busy) return 0;
     const due = temp.filter((s) => now - this.seen.get(s.id) >= LEFTOVER_MS);
-    this.seen = new Map([...this.seen].filter(([id]) => !due.some((s) => s.id === id)));
-    await Promise.all(due.map((s) => tidy(s, { folder: s.folder || null })));
+    this.renamed = new Set([...this.renamed, ...due.map((s) => s.id)].filter((id) => sp.some((s) => s.id === id)));
+    due.forEach((s) => run("space.rename", { id: s.id, name: "" }));
     return due.length;
   }
   forget() { this.seen = new Map(); }
@@ -187,13 +200,15 @@ async function untouched(spaceId, tabId, folder) {
 // was asked to move), so one window's move is not taken for yours by another. Returns the tabs newly seen moved.
 export class ByHand {
   constructor(ours) { this.at = new Map(); this.ours = ours; }
-  mine(tab, now) { this.ours.set({ ...(this.ours.get() ?? {}), [tab]: now }); }
+  // A Spaces view is about to ask `tab` into space `to`.
+  mine(tab, now, to) { this.ours.set({ ...(this.ours.get() ?? {}), [tab]: { at: now, to } }); }
   look(sp, now) {
     const was = this.ours.get() ?? {};
-    const fresh = Object.fromEntries(Object.entries(was).filter(([, at]) => now - at < STEADY_MS));
+    const fresh = Object.fromEntries(Object.entries(was).filter(([, x]) => now - (x?.at ?? -Infinity) < OURS_MS));
     if (Object.keys(fresh).length !== Object.keys(was).length) this.ours.set(fresh);
     const where = new Map(sp.flatMap((s) => (s.tabs ?? []).map((t) => [t.id, s.id])));
-    const moved = [...where].filter(([tab, space]) => this.at.has(tab) && this.at.get(tab) !== space && !(tab in fresh)).map(([tab]) => tab);
+    // Ours only when it went where it was asked to: you dragging it back meanwhile is yours.
+    const moved = [...where].filter(([tab, space]) => this.at.has(tab) && this.at.get(tab) !== space && fresh[tab]?.to !== space).map(([tab]) => tab);
     this.at = where;
     return moved;
   }
