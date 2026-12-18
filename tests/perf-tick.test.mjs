@@ -17,7 +17,7 @@ async function tickHost() {
   Object.assign(view, {
     shown: new Set(), born: {}, lastSeen: { a: "done" },
     takeMoves() {}, trackAgents() { state.tracking += 1; }, trackReturn() {}, refreshThreads() {},
-    checkAlive() {}, keepSeen() {}, due: () => new Set(), prune() {},
+    checkAlive() {}, keepSeen() {}, due: () => new Set(), prune() {}, placeTabs() {},
   });
   return { state, view, cx: { notify() { state.notices += 1; } } };
 }

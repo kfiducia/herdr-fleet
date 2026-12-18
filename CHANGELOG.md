@@ -30,6 +30,10 @@ the branch's rules.
 
 ## [Unreleased]
 
+### Added
+
+- Projects groups sessions by the repo each one works in now. A session whose live folder is in another repo than its space's first tab moves to that repo's space after 30 seconds there, or to a new space for the repo, with its terminal still running. Before, every agent started at home piled into whichever space was open there and showed under that space's repo. Spaces you named, the tab you are looking at and a session you moved by hand stay put; Sort → "Move sessions to their repo" turns it off.
+
 ### Fixed
 
 - Simulator finds Xcode's `simctl` and an Android SDK outside your home folder. It asked the runtime to look at those paths, which it refuses, so the panel said "`…/simctl` is outside every granted read root" and listed no devices. It asks the shell instead, the way the tab bar asks whether `gh` or `docker` is here.
