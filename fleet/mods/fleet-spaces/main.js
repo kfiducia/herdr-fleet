@@ -47,6 +47,12 @@ import { agentHint } from "./conversation-at.js";
 import { heldOn } from "./conversation-on.js";
 import { land } from "./recent.js";
 import { ownTree, cwdIn } from "./own-tree.js";
+import { Repos, Steady, ByHand, Leftovers, misplacedTabs, moveInto, moveIntoNew, STAY_LABEL } from "./repo-tabs.js";
+// Shared by every window's Spaces view: the tabs one of them just asked to move (repo-tabs.js ByHand).
+const REPO_MOVES = "fleet.repoMoves";
+// How often a tab you moved asks again for the label that keeps it put, while the label has not landed.
+const STAY_RETRY_MS = 30_000;
+const STAY_TRIES = 5;
 import { SharedEdits, groupsOf } from "./shared-edits.js";
 import { tile } from "./tile.js";
 import { views, viewSwitch } from "./view-switch.js";
@@ -95,7 +101,7 @@ import { Updater, STATE as UPDATE_STATE } from "./update.js";
 import { explainWith, findExplainer } from "./explain.js";
 
 const PREFS = ["machines.folded", "spaces.agentsFolded", "spaces.order", "spaces.statusOrder", "spaces.threadOrder", "spaces.threadGroup",
-  "spaces.shelvesOpen", "spaces.custom", "spaces.view", "spaces.sections", "spaces.since", "spaces.autoPark"];
+  "spaces.shelvesOpen", "spaces.custom", "spaces.view", "spaces.sections", "spaces.since", "spaces.autoPark", "spaces.repoTabs"];
 
 // `ps`: panes(), read once by the caller: each read copies every pane.
 function placesOf(sp, ps) {
@@ -512,7 +518,7 @@ export default class Spaces extends RetryingView {
     const switchOn = shown("sidebar.switch", true, map) !== false;
     const view = switchOn ? this.view : "spaces";
     const finding = Boolean(this.finding && !collapsed);
-    const orders = { order: this.order, statusOrder: this.statusOrder, threadOrder: this.threadOrder, threadGroup: Boolean(this.threadGroup) };
+    const orders = { order: this.order, statusOrder: this.statusOrder, threadOrder: this.threadOrder, threadGroup: Boolean(this.threadGroup), repoTabs: this.repoTabs !== false };
     const { latest = null, channel = null, tag = null, refused = null, installs = null } = shared(UPDATE_STATE) ?? {};
     return {
       header: { piece: "header", view, collapsed, tools: this.toolsOpen === true, sortOpen: this.orderOpen ?? null, ...orders,
@@ -1308,6 +1314,8 @@ export default class Spaces extends RetryingView {
     this.threadOrder = threadOrder in THREAD_ORDERS ? threadOrder : "said";
     // Conversations go by project unless you turned it off.
     this.threadGroup = p.get("spaces.threadGroup") !== "off";
+    // Each session's tab goes to its repo's space unless you turned it off (repo-tabs.js).
+    this.repoTabs = p.get("spaces.repoTabs") !== "off";
     this.shelvesOpen = new Set(p.json("spaces.shelvesOpen", []));
     this.custom = p.json("spaces.custom", {});
     const view = p.get("spaces.view");
@@ -1410,6 +1418,52 @@ export default class Spaces extends RetryingView {
     const due = this.due(now, sp, ps, placesOf(sp, ps), active);
     if (due.size && this.shownView() === "spaces" && runs("sidebar.git", pieces(shared))) this.refreshGit(due, cx);
     if (now - (this.prunedAt ?? 0) > 30000) { this.prunedAt = now; this.prune(sp, now); }
+    this.placeTabs(sp, ps, now, active, cx);
+  }
+
+  // Each session's tab to the space of the repo it works in now (repo-tabs.js). Moves into open spaces go at once;
+  // a place with no space gets one, one at a time. A tab you moved yourself (Move to, or Herdr's own tab move)
+  // stays where you put it.
+  placeTabs(sp, ps, now, active, cx) {
+    // Tabs you move yourself are noted even while this is off, and kept on their terminals (STAY_LABEL).
+    this.byHand ??= new ByHand({ get: (tab) => shared(`${REPO_MOVES}.${tab}`), set: (tab, v) => setShared(`${REPO_MOVES}.${tab}`, v) });
+    const byHand = this.byHand.look(sp, now);
+    // A tab you moved stays while it lives, and its label keeps it put after a restart: asked again, at most every
+    // STAY_RETRY_MS, while a terminal of it doesn't show the label yet (the core was busy, say).
+    this.handPlaced = new Set([...(this.handPlaced ?? []), ...byHand].filter((tab) => sp.some((s) => s.tabs?.some((t) => t.id === tab))));
+    const stays = this.handPlaced.size || this.repoTabs !== false ? new Set(terminals().filter((k) => k.labels?.[STAY_LABEL]).map((k) => k.address)) : new Set();
+    this.stayAsked = new Map([...(this.stayAsked ?? new Map())].filter(([tab]) => this.handPlaced.has(tab)));
+    for (const tab of this.handPlaced) {
+      const bare = ps.filter((x) => x.tab === tab && x.terminal && !stays.has(x.terminal));
+      const asked = this.stayAsked.get(tab) ?? { at: -Infinity, times: 0 };
+      if (!bare.length || asked.times >= STAY_TRIES || now - asked.at < STAY_RETRY_MS) continue;
+      this.stayAsked = new Map([...this.stayAsked, [tab, { at: now, times: asked.times + 1 }]]);
+      for (const p of bare) label(p.terminal, STAY_LABEL, "1");
+    }
+    // Only the window in front places tabs: two windows' sidebars would race for the same tab.
+    if (this.repoTabs === false || !active || !sp.some((s) => (s.tabs?.length ?? 0) > 1)) { this.steadyTabs?.reset(); return; }
+    this.repos ??= new Repos(home());
+    this.steadyTabs ??= new Steady();
+    this.leftovers ??= new Leftovers();
+    this.repos.ask(ps.filter((p) => p.cwd).map((p) => [sp.find((s) => s.tabs?.some((t) => t.id === p.tab))?.machine ?? null, p.cwd]), now).catch(() => {});
+    // A tab you just moved stays this look too, though its label may still be on its way to the core.
+    this.leftovers.sweep(sp, now, Boolean(this.placingTab));
+    const skip = new Set([...this.handPlaced, ...ps.filter((p) => p.terminal && (stays.has(p.terminal) || this.chosenProject(p.terminal))).map((p) => p.tab)]);
+    const due = this.steadyTabs.due(misplacedTabs(sp, ps, (on, cwd) => this.repos.at(on, cwd), { skip }), now);
+    for (const m of due.filter((x) => x.to)) {
+      if (tryOr(() => moveInto(m, () => this.byHand.mine(m.tab, now, m.to)), false)) this.steadyTabs.done(m.tab, now);
+    }
+    const fresh = due.find((x) => !x.to);
+    if (this.placingTab || !fresh) return;
+    this.placingTab = true;
+    this.steadyTabs.done(fresh.tab, now);
+    try {
+      cx.spawn(async (cx) => {
+        try {
+          await moveIntoNew(fresh, (ms) => cx.sleep(ms), { moving: (to) => this.byHand.mine(fresh.tab, Date.now(), to) });
+        } catch { /* tried again after SETTLE_MS; a space left with its temporary name is renamed on a later look */ } finally { this.placingTab = false; }
+      });
+    } catch { this.placingTab = false; }
   }
 
   trackReturn(sp, ps, active, now, cx) {
@@ -2172,10 +2226,15 @@ export default class Spaces extends RetryingView {
 
   // Asked by both its keys (conversation and terminal id), so a moment when the conversation can't be read doesn't move it back.
   projectFor(a, ctx) {
-    const k = this.termBy?.get(a.address);
-    const keys = [agentKey(this.threads?.[a.address], k, this.alive), k?.labels?.[ID_LABEL] ? `term:${k.labels[ID_LABEL]}` : null].filter(Boolean);
-    const set = latestChoice(keys.map((key) => this.panel?.agents.get(key)))?.project;
+    const set = this.chosenProject(a.address);
     return set && ctx.spaceIds?.has(set) ? set : a.space;
+  }
+
+  // The project you moved this agent to by hand (Move to), or null.
+  chosenProject(address) {
+    const k = this.termBy?.get(address);
+    const keys = [agentKey(this.threads?.[address], k, this.alive), k?.labels?.[ID_LABEL] ? `term:${k.labels[ID_LABEL]}` : null].filter(Boolean);
+    return latestChoice(keys.map((key) => this.panel?.agents.get(key)))?.project ?? null;
   }
 
   nameOf(a) {
@@ -2853,7 +2912,7 @@ export default class Spaces extends RetryingView {
 
   setOrder(key, value) {
     this[key] = value;
-    this.panel.set(`spaces.${key}`, key === "threadGroup" ? (value ? "on" : "off") : value);
+    this.panel.set(`spaces.${key}`, key === "threadGroup" || key === "repoTabs" ? (value ? "on" : "off") : value);
     this.orderOpen = null;
     this.paint();
   }
@@ -2977,10 +3036,11 @@ export default class Spaces extends RetryingView {
 
   // The Sort menu: the view's orders, the current one ticked, then what the sidebar shows.
   sortMenu(look) {
-    const { view, threadGroup, activity, away, switch: switchOn } = look;
+    const { view, threadGroup, repoTabs, activity, away, switch: switchOn } = look;
     const { orders, current, key, head } = sortOf(view, look, { ORDERS, STATUS_ORDERS, THREAD_ORDERS, DEFAULT_ORDER });
     const ticked = (label, on, onClick) => ({ label, icon: on ? "check" : null, onClick });
-    const grouped = view === "threads" ? [ticked("Grouped by project", threadGroup, () => this.setOrder("threadGroup", !threadGroup))] : [];
+    const grouped = view === "threads" ? [ticked("Grouped by project", threadGroup, () => this.setOrder("threadGroup", !threadGroup))]
+      : view === "spaces" ? [ticked("Move sessions to their repo", repoTabs !== false, () => this.setOrder("repoTabs", repoTabs === false))] : [];
     return menu({ items: [
       { heading: head },
       ...Object.keys(orders).map((mode) => ticked(orders[mode], mode === current, () => this.setOrder(key, mode))),

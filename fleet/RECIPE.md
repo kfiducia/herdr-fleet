@@ -446,7 +446,8 @@ Left to right, then top to bottom. Sizes are px at zoom 1.
     rows of the square, title, time and second line as `border` blocks,
     the whole shape breathing between 35% and 80% every 1.8 s.
   - The sort button's popover follows the view: Projects, "Agents, pinned
-    first, then by" and its orders; Status, "In each section, by"; Threads,
+    first, then by", its orders and "Move sessions to their repo"
+    (repo-tabs.js); Status, "In each section, by"; Threads,
     "Threads, pinned first, then by" and "Grouped by project". Then a rule
     and "Show" with two checks, "What
     each agent is on" (fleet.db `spaces.activity`) and "Projects,
