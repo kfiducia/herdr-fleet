@@ -30,8 +30,8 @@ const key = (path) => { const n = trim(path); return /^(?:[A-Za-z]:|\\\\)/.test(
 export const placeOf = (on, repo, cwd) => JSON.stringify(repo ? [on ?? null, "repo", key(repo)] : [on ?? null, "folder", key(cwd)]);
 const shownTab = (s, t) => Boolean(t?.active) && (Boolean(s?.active) || Boolean(s?.window));
 
-// The tabs not at their space's place, each with where it goes: `to` an open space at its place, or null for a new
-// space at `folder`. `repoAt(on, cwd)`: the repo top, "" outside one, undefined when not known or not to be read.
+// The tabs not at their space's place, or in a second space at a place, each with where it goes: `to` an open space
+// at its place, or null for a new space at `folder`. `repoAt(on, cwd)`: the repo top, "" outside one, undefined when not known or not to be read.
 // A tab is at a place when all its panes with a folder are; a space is at the place most of its tabs are (a tie:
 // the earliest tab's). A space with a tab whose place isn't known moves nothing, but still takes tabs at the place
 // most of its known tabs are, so a repo doesn't get a second space. `skip`: tab ids to leave alone.
@@ -54,10 +54,14 @@ export function misplacedTabs(sp, ps, repoAt, { skip = new Set() } = {}) {
     const place = tabs.find((x) => x.at && counts.get(x.at.place) === most)?.at.place ?? null;
     return { s, on, tabs, place, movable };
   });
-  // The first space you didn't name at each place takes that place's tabs.
+  // The first space you didn't name at each place takes that place's tabs, and any later space at the same place
+  // joins it: while the later one is not on screen in any window, and when the first's place is sure (all its
+  // folders known). To keep two spaces at one repo, name one.
   const target = new Map(homes.filter((h) => h.place).toReversed().map((h) => [h.place, h.s.id]));
+  const sure = new Set(homes.filter((h) => h.movable).map((h) => h.s.id));
+  const second = (s, place) => target.get(place) !== s.id && sure.has(target.get(place)) && !s.active && !s.window;
   return homes.filter((h) => h.place && h.movable).flatMap(({ s, on, tabs, place }) => tabs
-    .filter(({ t, at }) => at && at.place !== place && !skip.has(t.id) && !shownTab(s, t))
+    .filter(({ t, at }) => at && (at.place !== place || second(s, place)) && !skip.has(t.id) && !shownTab(s, t))
     .map(({ t, at }) => ({ tab: t.id, from: s.id, to: target.get(at.place) ?? null, place: at.place, folder: at.repo || trim(at.cwd), machine: on })));
 }
 

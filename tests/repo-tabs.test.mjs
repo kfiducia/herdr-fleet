@@ -265,7 +265,7 @@ async function sidebar(spacesNow) {
 
 test("placeTabs: only the window in front moves, and a tab you just dragged is not moved back on the same look", async () => {
   const { STEADY_MS } = await lib();
-  const start = () => [space("home", [tab("a", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })]), space("fleet", [tab("c", { cwd: "/Users/me/fleet" })]), space("app2", [tab("d", { cwd: "/Users/me/app" })])];
+  const start = () => [space("home", [tab("a", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })]), space("fleet", [tab("c", { cwd: "/Users/me/fleet" })]), space("app2", [tab("d", { cwd: "/Users/me/wt/fix" })])];
   const behind = await sidebar(start());
   behind.look(0, false); behind.look(STEADY_MS, false);
   assert.deepEqual(behind.state.calls, [], "a window behind moves nothing");
@@ -274,7 +274,7 @@ test("placeTabs: only the window in front moves, and a tab you just dragged is n
   assert.deepEqual(clone(front.state.calls), [["tab.move", { id: "b", space: "fleet" }]], "b has been in fleet for 30 s");
   const yours = await sidebar(start());
   yours.look(0);
-  yours.state.spaces = [space("home", [tab("a", { cwd: "/Users/me/app" })]), space("fleet", [tab("c", { cwd: "/Users/me/fleet" })]), space("app2", [tab("d", { cwd: "/Users/me/app" }), tab("b", { cwd: "/Users/me/fleet" })])];
+  yours.state.spaces = [space("home", [tab("a", { cwd: "/Users/me/app" })]), space("fleet", [tab("c", { cwd: "/Users/me/fleet" })]), space("app2", [tab("d", { cwd: "/Users/me/wt/fix" }), tab("b", { cwd: "/Users/me/fleet" })])];
   yours.look(STEADY_MS);
   assert.deepEqual(yours.state.calls, [], "you put b beside d: it stays, though it waited long enough");
   assert.deepEqual(clone(yours.state.labels), [["label", "t-b", "fleet.stay=1"]]);
@@ -317,4 +317,26 @@ test("A leftover whose rename fails does not stop the look and is tried again", 
   assert.equal(l.sweep(sp, LEFTOVER_MS, false), 1);
   assert.equal(l.sweep(sp, 2 * LEFTOVER_MS, false), 0, "the one renamed is not asked again");
   assert.deepEqual(clone(calls), ["gone", "late", "gone"], "the one that failed is");
+});
+
+test("Two spaces at one repo become one while the later is off screen; one you look at, a tab you placed and a guessed place stay", async () => {
+  const { misplacedTabs } = await lib();
+  const off = [space("mobile", [tab("a"), tab("b")]), space("home", [tab("h")]), space("mobile2", [tab("c"), tab("d", { active: true })])];
+  const ps = [pane("a", "/Users/me/app"), pane("b", "/Users/me/app/src"), pane("h", HOME), pane("c", "/Users/me/app"), pane("d", "/Users/me/app")];
+  assert.deepEqual(moves(misplacedTabs(off, ps, repoAt)), [["c", "mobile", "/Users/me/app"], ["d", "mobile", "/Users/me/app"]], "both join the first app space");
+  for (const shown of [{ active: true }, { window: "w2" }]) {
+    const on = off.map((s) => (s.id === "mobile2" ? { ...s, ...shown } : s));
+    assert.deepEqual(moves(misplacedTabs(on, ps, repoAt)), [], "a second space on screen, in this window or another, is left whole");
+  }
+  assert.deepEqual(moves(misplacedTabs(off, ps, repoAt, { skip: new Set(["c"]) })), [["d", "mobile", "/Users/me/app"]], "a tab you placed there yourself stays");
+  const guess = [pane("a", "/Users/me/app"), pane("b", "/Users/me/unknown"), pane("h", HOME), pane("c", "/Users/me/app"), pane("d", "/Users/me/app")];
+  assert.deepEqual(moves(misplacedTabs(off, guess, repoAt)), [], "the first space has a folder not known: nothing joins it");
+});
+
+test("placeTabs joins a second space through tab.move and records it as its own move", async () => {
+  const { STEADY_MS } = await lib();
+  const two = await sidebar([space("app", [tab("a", { cwd: "/Users/me/app" })]), space("home", [tab("h", { cwd: HOME })], { active: true }), space("app2", [tab("c", { cwd: "/Users/me/app" })])]);
+  two.look(0); two.look(STEADY_MS);
+  assert.deepEqual(clone(two.state.calls), [["tab.move", { id: "c", space: "app" }]]);
+  assert.equal(two.state.store["fleet.repoMoves.c"]?.to, "app", "the move is the sidebar's, so it is not pinned as yours");
 });
