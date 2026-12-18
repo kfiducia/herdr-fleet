@@ -47,7 +47,7 @@ import { agentHint } from "./conversation-at.js";
 import { heldOn } from "./conversation-on.js";
 import { land } from "./recent.js";
 import { ownTree, cwdIn } from "./own-tree.js";
-import { Repos, Steady, misplacedTabs, tabFolders, moveInto, moveIntoNew } from "./repo-tabs.js";
+import { Repos, Steady, ByHand, misplacedTabs, tabFolders, moveInto, moveIntoNew } from "./repo-tabs.js";
 import { SharedEdits, groupsOf } from "./shared-edits.js";
 import { tile } from "./tile.js";
 import { views, viewSwitch } from "./view-switch.js";
@@ -1415,20 +1415,24 @@ export default class Spaces extends RetryingView {
   }
 
   // Each session's tab to the space of the repo it works in now (repo-tabs.js). Moves into open spaces go at once;
-  // a place with no space gets one, one at a time. A session you moved by hand (Move to) stays where you put it.
+  // a place with no space gets one, one at a time. A tab you moved yourself (Move to, or Herdr's own tab move)
+  // stays where you put it.
   placeTabs(sp, ps, now, cx) {
+    this.byHand ??= new ByHand();
+    const kept = this.byHand.look(sp, now);
     // Only a space's second tab can be in the wrong space.
     if (!sp.some((s) => (s.tabs?.length ?? 0) > 1)) return;
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
     const cwdOf = tabFolders(ps);
     this.repos.ask(sp.flatMap((s) => (s.tabs ?? []).map((t) => cwdOf.get(t.id)).filter(Boolean).map((cwd) => [s.machine ?? null, cwd])), now).catch(() => {});
-    const skip = new Set(ps.filter((p) => p.terminal && this.chosenProject(p.terminal)).map((p) => p.tab));
+    const skip = new Set([...kept, ...ps.filter((p) => p.terminal && this.chosenProject(p.terminal)).map((p) => p.tab)]);
     const due = this.steadyTabs.due(misplacedTabs(sp, ps, (on, cwd) => this.repos.at(on, cwd), { skip }), now);
-    for (const m of due.filter((x) => x.to)) { tryOr(() => moveInto(m)); this.steadyTabs.done(m.tab, now); }
+    for (const m of due.filter((x) => x.to)) { this.byHand.mine(m.tab, now); tryOr(() => moveInto(m)); this.steadyTabs.done(m.tab, now); }
     const fresh = due.find((x) => !x.to);
     if (!fresh || this.placingTab) return;
     this.placingTab = true;
+    this.byHand.mine(fresh.tab, now);
     this.steadyTabs.done(fresh.tab, now);
     cx.spawn(async (cx) => {
       try { await moveIntoNew(fresh, (ms) => cx.sleep(ms)); } catch { /* tried again after SETTLE_MS */ } finally { this.placingTab = false; }

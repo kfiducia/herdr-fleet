@@ -95,33 +95,74 @@ export class Repos {
   }
 }
 
+// Whether a tab is still in space `from` and nobody is looking at it: asked again just before it moves, since
+// you may have clicked it since the look that chose the move.
+export function stillMovable(sp, tab, from) {
+  const s = sp.find((x) => x.id === from);
+  const t = s?.tabs?.find((x) => x.id === tab);
+  return Boolean(t) && !(t.active && (s.active || Boolean(s.window)));
+}
+
 // A tab into an open space, after the others.
 export function moveInto(m) {
-  run("tab.move", { id: m.tab, space: m.to });
+  if (stillMovable(spaces(), m.tab, m.from)) run("tab.move", { id: m.tab, space: m.to });
 }
 
 // A tab into a new space at its place: the space is made with a shell (Herdr makes none empty), the tab goes
-// first, and the shell's tab closes only while it is provably untouched. The space keeps no name, so it is
-// called after where its first terminal is. `sleep(ms)`: the caller's timer.
+// first, and the shell's tab closes only while it is provably untouched. Whatever happens, the space gives up its
+// temporary name, so it is called after where its first terminal is, and one left with only its untouched shell
+// closes. `sleep(ms)`: the caller's timer.
 export async function moveIntoNew(m, sleep) {
   const tmp = `fleet-repo-${Math.random().toString(36).slice(2, 8)}`;
   const had = new Set(spaces().map((s) => s.id));
+  const ours = () => spaces().find((s) => !had.has(s.id) && s.name === tmp) ?? null;
   run("space.new", { name: tmp, folder: m.folder, machine: m.machine ?? "", focus: false });
-  const made = await retry(50, async () => { await sleep(100); return spaces().find((s) => !had.has(s.id) && s.name === tmp) ?? null; }, { done: Boolean });
-  if (!made) throw new Error("Herdr did not make the space");
-  const starter = made.tabs?.[0]?.id ?? null;
-  run("tab.move", { id: m.tab, space: made.id, index: 1 });
-  await retry(30, async () => { await sleep(100); return spaces().find((s) => s.id === made.id)?.tabs?.some((t) => t.id === m.tab) ?? false; }, { done: Boolean });
-  if (starter && (await untouched(starter))) run("tab.close", { id: starter });
-  run("space.rename", { id: made.id, name: "" });
-  return made.id;
+  try {
+    const made = await retry(50, async () => { await sleep(100); return ours(); }, { done: Boolean });
+    if (!made) throw new Error("Herdr did not make the space");
+    if (!stillMovable(spaces(), m.tab, m.from)) throw new Error("the tab moved, closed or is shown now");
+    run("tab.move", { id: m.tab, space: made.id, index: 1 });
+    const landed = await retry(30, async () => { await sleep(100); return spaces().find((s) => s.id === made.id)?.tabs?.some((t) => t.id === m.tab) ?? false; }, { done: Boolean });
+    if (!landed) throw new Error("the tab did not move");
+    return made.id;
+  } finally {
+    // A space Herdr made late is found by its temporary name too.
+    const left = ours();
+    if (left) {
+      run("space.rename", { id: left.id, name: "" });
+      const starter = (left.tabs ?? []).find((t) => t.id !== m.tab);
+      if (starter && (await untouched(starter.id))) run("tab.close", { id: starter.id });
+    }
+  }
 }
 
-// A tab with one pane whose shell runs nothing: nobody has used it.
+// A tab with one pane whose shell is in front and has run nothing: nobody has used it. Anything not known is used.
 async function untouched(tabId) {
   const ps = panes().filter((q) => q.tab === tabId);
   if (ps.length !== 1 || !ps[0].terminal) return false;
   const got = await hc(["get", ps[0].terminal, "--json"]).catch(() => null);
   const x = got?.code === 0 ? tryOr(() => JSON.parse(got.stdout)) : null;
-  return Boolean(x) && x.state === "live" && !(x.foreground?.pid && x.foreground.pid !== x.pid) && !x.turn;
+  return Boolean(x) && x.state === "live" && Boolean(x.pid) && x.foreground?.pid === x.pid && !x.turn;
+}
+
+// Tabs you moved to another space yourself (Herdr's own tab move, a drag): a tab seen in one space and later in
+// another that this mod did not move. They stay where you put them while they live.
+export class ByHand {
+  constructor() { this.at = new Map(); this.kept = new Set(); this.ours = new Map(); }
+  // Ours: a move this mod made (or tried), so its new space is not taken for yours. A move to a new space lands
+  // seconds later: it stays ours until seen, or for STEADY_MS.
+  mine(tab, now) { this.ours.set(tab, now); }
+  look(sp, now) {
+    const where = new Map(sp.flatMap((s) => (s.tabs ?? []).map((t) => [t.id, s.id])));
+    for (const [tab, space] of where) {
+      const was = this.at.get(tab);
+      if (!was || was === space) continue;
+      if (this.ours.has(tab)) this.ours.delete(tab);
+      else this.kept.add(tab);
+    }
+    for (const [tab, at] of this.ours) if (now - at >= STEADY_MS) this.ours.delete(tab);
+    for (const tab of this.kept) if (!where.has(tab)) this.kept.delete(tab);
+    this.at = where;
+    return this.kept;
+  }
 }
