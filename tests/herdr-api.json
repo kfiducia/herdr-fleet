@@ -149,6 +149,7 @@
       "layouts",
       "machines",
       "nextCommand",
+      "nextSystemNotificationClick",
       "notify",
       "openOverlay",
       "panes",
@@ -168,6 +169,7 @@
       "settings",
       "shared",
       "spaces",
+      "systemNotify",
       "telemetry",
       "terminalRows",
       "terminals",
@@ -176,6 +178,7 @@
       "updates",
       "watchFolder",
       "window",
+      "withdrawSystemNotification",
       "writeTextFile"
     ],
     "net": [
