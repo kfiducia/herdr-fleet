@@ -33,10 +33,20 @@ For the Herdr desktop app, not the Herdr TUI. macOS, Windows and Linux; the iOS 
 
 ## Install
 
-From a clone of this repository: `git clone https://github.com/kfiducia/herdr-fleet` and
-`sh ./scripts/local-install.sh`. (`add herdr.dev/layouts/jlopezlira/herdr-kanso--kanso`
-installs upstream Kanso, not Fleet.) On Windows:
-`powershell -NoProfile -File ./scripts/local-install.ps1`. You need the Herdr app;
+Run this in a terminal on macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kfiducia/herdr-fleet/main/scripts/get.sh | sh
+```
+
+It downloads the newest stable release, checks it against fleet's signing key,
+and installs it. End it with `| sh -s -- --dry-run` to see what would change first.
+From a clone instead: `git clone https://github.com/kfiducia/herdr-fleet` and
+`sh ./scripts/local-install.sh`. On Windows:
+`powershell -NoProfile -File ./scripts/local-install.ps1`. Coming from Kanso: the
+installer carries your Kanso settings, data and labels over and leaves Kanso
+as it was. (`add herdr.dev/layouts/jlopezlira/herdr-kanso--kanso` installs
+upstream Kanso, not fleet.) You need the Herdr app;
 `gh` for the PR and Shipped panels; Node 22.15 or newer for Spend, Memory and
 Simulator. Memory supports macOS, Windows and Linux; Windows uses its built-in
 PowerShell and Task Scheduler without administrator rights, and Linux a
