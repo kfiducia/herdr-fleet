@@ -85,7 +85,8 @@ import { resumeCommand, limitLines, providerLimits, shownNow } from "./limit-men
 import { computerMenuItems } from "./computer-menu.js";
 import { readSync, saveSync } from "./sync-row.js";
 import { createCaffeine, setupArgv, CALL_MS, EVERY_MS, LOW } from "./caffeine-model.js";
-import { ASK_KINDS, ASKS_ALERTED, newAsks, withAlerted, withAsks } from "./ask.js";
+import { ASK_KINDS, ASK_LABEL, ASKS_ALERTED, activeAsk, askKey, newAsks, withAlerted, withAsks } from "./ask.js";
+import { IDLE_ARGS, IDLE_COMMAND, IDLE_EVERY_MS, awaitsInput, idleMs, isRead, readStep, withInput } from "./ask-read.js";
 import { NEEDS_YOU, EMPTY_NOTICE_MS, waitingSignature, sleepingSignature, sameQueue, waitingQueue, nextWaiting, queueState } from "./needs-you.js";
 import { queueControl, queueList, queueInline } from "./needs-you-view.js";
 import { Resume } from "./resume-view.js";
@@ -1661,6 +1662,7 @@ export default class Spaces extends RetryingView {
     this.lastSeen = Object.fromEntries(list.map((a) => [a.address, a.status]));
     const terms = new Map(terminals().map((k) => [k.address, k]));
     this.tidyLabels(list, now, terms);
+    this.trackRead(list, now, terms);
     const steps = trackSteps(this.steps, list.map((a) => { const k = terms.get(a.address); return { address: a.address, status: a.status, msg: k?.report?.msg, status_ms: k?.status_ms }; }), now);
     if (steps) this.steps = steps;
     if (!next) { if (steps) this.redraw(cx); return; }
@@ -1669,6 +1671,28 @@ export default class Spaces extends RetryingView {
     this.since = next;
     this.panel.set("spaces.since", next);
     this.redraw(cx);
+  }
+
+  // Fleet: a session read (ask-read.js) no longer asks. The label itself goes, so the board, the menu bar and the phone agree.
+  trackRead(list, now, terms, active = window()?.active === true) {
+    const a = active ? list.find((x) => x.focused) : null, k = terms.get(a?.address);
+    const ask = a ? activeAsk(k?.labels, k?.turn, a.status) : null;
+    this.reading = readStep(this.reading, { address: a?.address, ask: ask ? askKey({ address: a.address, askAt: ask.at }) : null }, now);
+    if (isRead(this.reading, now)) {
+      label(a.address, ASK_LABEL);
+      this.reading = { ...this.reading, since: now }; // refused (its computer out of reach): asked again after another read
+    } else if (awaitsInput(this.reading)) this.lookForInput(now);
+  }
+
+  lookForInput(now) {
+    if (window()?.platform !== "macos" || this.idleBusy || now - (this.idleAt ?? -Infinity) < IDLE_EVERY_MS) return;
+    this.idleBusy = true;
+    this.idleAt = now;
+    const asked = this.reading;
+    exec(IDLE_COMMAND, IDLE_ARGS, { timeout: 4000 })
+      .then((r) => { if (r?.code === 0 && this.reading === asked) this.reading = withInput(asked, idleMs(r.stdout), Date.now()); })
+      .catch(() => {})
+      .finally(() => { this.idleBusy = false; });
   }
 
   // Each label goes once: `tidying` holds it until herdr-core echoes the change.
