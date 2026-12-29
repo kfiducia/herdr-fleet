@@ -1,8 +1,8 @@
 // Fleet: an agent that needs you to do something says so with `herdr-ask`, which labels its terminal
 // `fleet.ask=<turn>|<epoch ms>|<kind>|<text>`. Claude Code reports only "done" when a turn ends, the same
 // for "all finished" as for "run this for me": the label is how Fleet tells them apart.
-// It stands while the terminal is on the turn it was made in (your reply moves the turn) and the agent
-// is not at work again. Shared: the sidebar and the board read it the same way.
+// It stands while the terminal is on the turn it was made in (your reply moves the turn), the agent
+// is not at work again and you haven't read it (ask-read.js takes the label off). Shared: the sidebar and the board read it the same way.
 export const ASK_LABEL = "fleet.ask";
 export const ASK_KINDS = { action: "Needs you to act", decide: "Asks you to decide", login: "Needs you to log in" };
 

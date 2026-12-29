@@ -34,6 +34,10 @@ the branch's rules.
 
 - Projects groups sessions by the repo each one works in now. A space belongs where most of its tabs are; a session whose live folder has been in another repo for 30 seconds moves to that repo's space, or to a new space for the repo, with its terminal still running, and a second space at the same repo or folder (home included) joins the first while it is not on screen (name one to keep both). Before, every agent started at home piled into whichever space was open there and showed under that space's repo. A worktree is a repo of its own, and outside a repo each folder is a place of its own, so tabs in `~/notes` and `~/Downloads` end up in two spaces. Left where they are: spaces you named, the tab you are looking at, a tab whose split panes are in different places, a tab you move to another space yourself from now on (remembered across restarts), folders outside your home folder and other computers' tabs. Only the window in front moves tabs. It is on for everyone, and the spaces you have now are sorted this way too after the update; Sort → "Move sessions to their repo" turns it off.
 
+### Changed
+
+- Reading a session clears its `herdr-ask`. Ten seconds with it in front of you takes it out of Needs you, here and on the board, the menu bar and the phone; before, only a reply did, so an ask you had dealt with elsewhere stayed red for days. Flicking past a session doesn't count, nor does a session on screen while you are away: the ten seconds start when you use the keyboard or mouse (on Linux and Windows: when you move to the session). While a second Herdr window is open, only a reply clears an ask. Approval prompts still stay until you answer them.
+
 ### Fixed
 
 - Simulator finds Xcode's `simctl` and an Android SDK outside your home folder. It asked the runtime to look at those paths, which it refuses, so the panel said "`…/simctl` is outside every granted read root" and listed no devices. It asks the shell instead, the way the tab bar asks whether `gh` or `docker` is here.
