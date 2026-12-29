@@ -36,7 +36,7 @@ the branch's rules.
 
 ### Changed
 
-- Reading a session clears its `herdr-ask`. Ten seconds with it in front of you takes it out of Needs you, here and on the board, the menu bar and the phone; before, only a reply did, so an ask you had dealt with elsewhere stayed red for days. Flicking past a session doesn't count, and an ask that comes up while its session is already on screen waits until you use the keyboard or mouse (on Linux and Windows: until you leave the session and come back). Approval prompts still stay until you answer them.
+- Reading a session clears its `herdr-ask`. Ten seconds with it in front of you takes it out of Needs you, here and on the board, the menu bar and the phone; before, only a reply did, so an ask you had dealt with elsewhere stayed red for days. Flicking past a session doesn't count, nor does a session on screen while you are away: the ten seconds start when you use the keyboard or mouse (on Linux and Windows: when you move to the session). While a second Herdr window is open, only a reply clears an ask. Approval prompts still stay until you answer them.
 
 ### Fixed
 

@@ -2,48 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { load, clone } from "./helpers.mjs";
-import { loadSidebar, recorder } from "./sidebar-fixtures.mjs";
+import { loadSidebar, mountedState, recorder } from "./sidebar-fixtures.mjs";
 
-const lib = () => load("fleet-spaces/ask-read.js", ["readStep", "withInput", "awaitsInput", "isRead", "idleMs"]);
-const A = { address: "t1", ask: "t1@500" }, B = { address: "t2", ask: null };
-
-test("Coming to a session that asks reads it after ten seconds in front", async () => {
-  const { readStep, isRead } = await lib();
-  let s = readStep(readStep(null, B, 0), A, 1000);
-  assert.equal(isRead(s, 10999), false);
-  s = readStep(s, A, 5000);
-  assert.equal(isRead(s, 11000), true, "the same look goes on: counted from when you came");
-});
-
-test("Flicking past starts over, and so does Herdr going behind", async () => {
-  const { readStep, isRead } = await lib();
-  let s = readStep(readStep(null, B, 0), A, 1000);
-  s = readStep(readStep(s, B, 4000), A, 6000);
-  assert.equal(isRead(s, 12000), false, "back for 6 s");
-  s = readStep(readStep(s, {}, 13000), A, 60000);
-  assert.equal(isRead(s, 61000), false, "Herdr back in front for 1 s");
-  assert.equal(isRead(s, 70000), true);
-});
-
-test("An ask that lands on the open session, or was there at load, waits for a key or the mouse", async () => {
-  const { readStep, withInput, awaitsInput, isRead } = await lib();
-  const landed = readStep(readStep(readStep(null, B, 0), { address: "t1", ask: null }, 1000), A, 2000);
-  for (const s of [landed, readStep(null, A, 2000)]) {
-    assert.equal(awaitsInput(s), true);
-    assert.equal(isRead(s, 3600000), false, "an empty desk for an hour: still asking");
-    assert.equal(withInput(s, 3600000, 3602000), s, "last used before it landed");
-    assert.equal(withInput(s, null, 3602000), s, "nothing says: still waiting");
-    const back = withInput(s, 100, 3602000);
-    assert.equal(isRead(back, 3611999), false, "ten seconds from when you're back, not from the ask");
-    assert.equal(isRead(back, 3612000), true);
-  }
-});
-
-test("A new ask on the same session is read on its own", async () => {
-  const { readStep, isRead } = await lib();
-  const s = readStep(readStep(readStep(null, B, 0), A, 1000), { address: "t1", ask: "t1@900" }, 10000);
-  assert.equal(isRead(s, 20000), false);
-});
+const lib = () => load("fleet-spaces/ask-read.js", ["readStep", "withInput", "withoutInput", "isRead", "idleMs"]);
 
 test("macOS's idle time reads in milliseconds", async () => {
   const { idleMs } = await lib();
@@ -51,52 +12,116 @@ test("macOS's idle time reads in milliseconds", async () => {
   assert.equal(idleMs(""), null);
 });
 
-const sidebar = async ({ status = "done", ask = "3|500|decide|Merge it?", idle = 0 } = {}) => {
-  const ran = [], commands = [], front = { address: "t2" };
-  const host = { ...recorder().host,
-    hc: async (args) => { ran.push(args); return { code: 0, stdout: "" }; },
-    exec: async (...args) => { commands.push(args); return { code: 0, stdout: `"HIDIdleTime" = ${idle * 1e6}` }; } };
-  const { Spaces } = await loadSidebar(host, {
-    window: () => ({ platform: "macos", active: true }),
+test("The ten seconds start at the input, never before the ask came in front", async () => {
+  const { readStep, withInput, isRead } = await lib();
+  const at = (address, ask = null) => ({ active: true, address, ask });
+  const came = readStep(readStep(null, at("t2"), 0), at("t1", "t1@5"), 2000);
+  const read = withInput(came, 1000, 2500);
+  assert.equal(read.since, 2000, "the click that opened it came just before the look that saw it");
+  assert.equal(isRead(read, 11999), false);
+  assert.equal(isRead(read, 12000), true);
+  assert.equal(withInput(came, 2500, 2500), came, "last used before the previous look: nobody came");
+  assert.equal(withInput(came, null, 2500), came, "nothing says: still waiting");
+});
+
+test("A new ask on the same session is read on its own", async () => {
+  const { readStep } = await lib();
+  const first = { ...readStep(null, { active: true, address: "t1", ask: "t1@5" }, 0), since: 0 };
+  assert.equal(readStep(first, { active: true, address: "t1", ask: "t1@900" }, 2000).since, null);
+});
+
+test("Without an idle time, only moving to the session counts, not an agent missing from one look", async () => {
+  const { readStep, withoutInput } = await lib();
+  const ask = { active: true, address: "t1", ask: "t1@5" };
+  const from = (first) => withoutInput(readStep(readStep(null, first, 0), ask, 2000)).since;
+  assert.equal(from({ active: true, address: "t2" }), 2000, "from another session");
+  assert.equal(from({ active: false }), 2000, "Herdr came to the front");
+  assert.equal(from({ active: true }), null, "no agent known a look ago: a dropped connection");
+  assert.equal(from({ active: true, address: "t1" }), null, "it landed while open");
+});
+
+// The whole path, from the tracking pass to the label: looks every 2 s, `input` the time of the last key or mouse.
+const desk = async ({ status = "done", ask = "3|500|decide|Merge it?", platform = "macos" } = {}) => {
+  const ran = [], s = { now: 0, input: -86400000, front: "t2", active: true, gone: false, spaces: [], shown: null };
+  class Clock extends Date { static now() { return s.now; } }
+  const agents = () => (s.gone ? [] : [{ address: "t1", status }, { address: "t2", status: "idle" }].map((a) => ({ ...a, focused: a.address === s.front })));
+  const { Spaces } = await loadSidebar({ ...recorder().host, Date: Clock }, {
+    hc: async (args) => { ran.push(clone(args)); return { code: 0, stdout: "" }; },
+    exec: async (command) => (command.endsWith("ioreg") ? { code: 0, stdout: `"HIDIdleTime" = ${(s.now - s.input) * 1e6}` } : { code: 1, stdout: "" }),
+    window: () => ({ platform, active: s.active }), focused: () => ({ terminal: s.front, shown: s.shown }), agents,
+    terminals: () => [{ address: "t1", state: "live", turn: 3, labels: { "fleet.ask": ask } }, { address: "t2", state: "live", turn: 1, labels: {} }],
   });
-  const view = new Spaces();
-  const terms = new Map([["t1", { address: "t1", turn: 3, labels: { "fleet.ask": ask } }], ["t2", { address: "t2", turn: 1, labels: {} }]]);
-  const look = (at, active) => view.trackRead([{ address: "t1", status }, { address: "t2", status: "idle" }].map((a) => ({ ...a, focused: a.address === front.address })), at, terms, active);
-  return { view, look, ran, commands, front };
+  const view = Object.assign(new Spaces(), mountedState(), { background: () => ({ allows: () => true }), redraw() {} });
+  const look = async () => { view.trackAgents(s.now, s.spaces, {}); await new Promise((done) => setImmediate(done)); };
+  const pass = async (ms) => { for (const end = s.now + ms; s.now < end;) { s.now += 2000; await look(); } };
+  const cleared = () => ran.filter((args) => args.includes("fleet.ask=")).length;
+  await look();
+  return { s, look, pass, cleared, open: (address) => { s.front = address; s.input = s.now + 1000; } };
 };
 
-test("The sidebar takes the label off the session you read, and only then", async () => {
-  const { look, ran, commands, front } = await sidebar();
-  look(0, true);
-  front.address = "t1";
-  look(2000, true);
-  look(8000, true);
-  assert.equal(ran.length, 0, "six seconds: still asking");
-  look(12000, true);
-  assert.deepEqual(clone(ran), [["label", "t1", "fleet.ask="]]);
-  look(14000, true);
-  assert.equal(ran.length, 1, "not again at every look");
-  assert.equal(commands.length, 0, "you came to it: no need to ask the system");
+test("Opening a session and staying ten seconds clears its ask; flicking past doesn't", async () => {
+  const d = await desk();
+  d.open("t1");
+  await d.pass(6000);
+  d.open("t2");
+  await d.pass(20000);
+  assert.equal(d.cleared(), 0, "six seconds");
+  d.open("t1");
+  await d.pass(20000);
+  assert.equal(d.cleared(), 1);
 });
 
-test("Herdr behind other apps reads nothing, and an approval prompt is never an ask", async () => {
-  const behind = await sidebar();
-  behind.front.address = "t1";
-  for (const at of [0, 20000, 40000]) behind.look(at, false);
-  assert.equal(behind.ran.length, 0);
-  const prompt = await sidebar({ status: "blocked", ask: "" });
-  prompt.look(0, true);
-  prompt.front.address = "t1";
-  for (const at of [2000, 20000]) prompt.look(at, true);
-  assert.equal(prompt.ran.length, 0);
+test("An ask on screen with nobody there stays, then clears ten seconds after you're back", async () => {
+  const d = await desk();
+  d.s.front = "t1";
+  await d.pass(300000);
+  assert.equal(d.cleared(), 0);
+  d.s.input = d.s.now + 1000;
+  await d.pass(8000);
+  assert.equal(d.cleared(), 0, "not the moment you touch the mouse");
+  await d.pass(8000);
+  assert.equal(d.cleared(), 1);
 });
 
-test("An ask landing on the open session asks the system for input before it counts", async () => {
-  const { view, look, commands, front } = await sidebar();
-  front.address = "t1";
-  const now = Date.now();
-  look(now - 60000, true);
-  assert.equal(commands.length, 1);
-  await new Promise((done) => setTimeout(done, 5));
-  assert.notEqual(view.reading.since, null, "used just now: being read");
+test("A dropped connection on an empty desk isn't you arriving, on any system", async () => {
+  for (const platform of ["macos", "linux"]) {
+    const d = await desk({ platform });
+    d.s.gone = true;
+    d.s.front = "t1";
+    await d.pass(2000);
+    d.s.gone = false;
+    await d.pass(60000);
+    assert.equal(d.cleared(), 0, platform);
+  }
+});
+
+test("Sleep isn't reading time", async () => {
+  const d = await desk();
+  d.open("t1");
+  await d.pass(4000);
+  d.s.now += 8 * 3600000;
+  await d.look();
+  await d.pass(30000);
+  assert.equal(d.cleared(), 0, "awake again, nobody there");
+  d.s.input = d.s.now + 1000;
+  await d.pass(16000);
+  assert.equal(d.cleared(), 1);
+});
+
+test("Nothing is read behind other apps, with a second window, under another terminal, or at an approval prompt", async () => {
+  const cases = { behind: { active: false }, window: { spaces: [{ id: "s", window: "w2" }] }, covered: { shown: "t9" }, prompt: {} };
+  for (const [name, change] of Object.entries(cases)) {
+    const d = await desk(name === "prompt" ? { status: "blocked", ask: "" } : {});
+    Object.assign(d.s, change);
+    d.open("t1");
+    await d.pass(30000);
+    assert.equal(d.cleared(), 0, name);
+  }
+});
+
+test("On Linux, moving to the session is enough", async () => {
+  const d = await desk({ platform: "linux" });
+  d.open("t1");
+  await d.pass(14000);
+  assert.equal(d.cleared(), 1);
 });

@@ -1,10 +1,12 @@
 // Fleet: reading a session clears its herdr-ask, as opening an email marks it read. Ten seconds in front of
-// you is a read; flicking past isn't. An ask that lands on the session already on screen may land on an empty
-// desk, so its ten seconds start only once the keyboard or mouse was used after it.
+// you is a read; flicking past isn't. A session on screen doesn't prove anyone is there (an empty desk, a
+// connection that dropped and came back, a Mac that slept), so the ten seconds start at a key or the mouse.
 export const READ_MS = 10000;
 export const IDLE_EVERY_MS = 5000;
+// Looks come every 2 s in front. A longer gap (the Mac slept) is time nobody read.
+export const GAP_MS = 6000;
 
-// How long since the keyboard or mouse was used, from macOS. Elsewhere nothing says, so such an ask waits until you leave and come back.
+// How long since the keyboard or mouse was used, from macOS.
 export const IDLE_COMMAND = "/usr/sbin/ioreg";
 export const IDLE_ARGS = ["-r", "-d", "1", "-k", "HIDIdleTime"];
 export function idleMs(stdout) {
@@ -12,19 +14,31 @@ export function idleMs(stdout) {
   return ns === undefined ? null : Number(ns) / 1e6;
 }
 
-// One look at what's in front: `address` (null: Herdr is behind, or no agent) and `ask`, its standing ask's key (null: none).
-// Returns { address, ask, landed, since }: `landed` is when the ask came up in front of a session already open,
-// `since` when you began to read it (null: not yet). `was` null is the first look after a load, which proves nobody came.
-export function readStep(was, { address = null, ask = null }, now) {
-  if (!address || !ask) return { address, ask: null, landed: null, since: null };
-  if (was && was.address === address && was.ask === ask) return was;
-  const cameToIt = Boolean(was) && was.address !== address;
-  return { address, ask, landed: now, since: cameToIt ? now : null };
+// One look at what's in front: `active` (Herdr has the keyboard), `address` (null: no agent, or not known now) and
+// `ask`, its standing ask's key (null: none). What it returns, besides those and `at` (this look):
+// `landed`: when the ask came in front; `from`: input after this proves someone is there (coming to a session is
+// itself input, just before the look that saw it); `came`: you moved to it, as far as can be told without input;
+// `since`: when you began to read it (null: not yet).
+export function readStep(was, { active = false, address = null, ask = null }, now) {
+  const none = { active, address, ask: null, at: now, landed: null, from: null, came: false, since: null };
+  if (!active || !address || !ask) return none;
+  const gap = !was || now - was.at > GAP_MS;
+  if (!gap && was.address === address && was.ask === ask) return { ...was, at: now };
+  const moved = Boolean(was) && was.address !== address;
+  return { ...none, ask, landed: now, from: moved && !gap ? was.at : now,
+    came: moved && !gap && (!was.active || was.address !== null) };
 }
 
-// `idle` (ms, null: unknown) as of `now`: used since the ask landed, so someone is there to read it.
-export const withInput = (state, idle, now) =>
-  (state?.ask && state.since === null && idle !== null && now - idle > state.landed ? { ...state, since: now } : state);
+export const sameLook = (a, b) => Boolean(a && b) && a.address === b.address && a.ask === b.ask && a.landed === b.landed;
+
+// `idle` (ms, null: unknown) as of `now`: the read starts at that input, or when the ask came in front if later.
+export function withInput(state, idle, now) {
+  if (!awaitsInput(state) || idle === null || now - idle <= state.from) return state;
+  return { ...state, since: Math.max(state.landed, now - idle) };
+}
+
+// Where the system doesn't say when it was last used (Linux, Windows): moving to the session is all there is to go by.
+export const withoutInput = (state) => (awaitsInput(state) && state.came ? { ...state, since: state.landed } : state);
 
 export const awaitsInput = (state) => Boolean(state?.ask) && state.since === null;
 export const isRead = (state, now) => Boolean(state?.ask) && state.since !== null && now - state.since >= READ_MS;
