@@ -52,7 +52,8 @@ export const HOME_FACTS = [
 ].join("; ");
 
 const HOME_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
-// The other computer names its own login, and it ends up in an ssh command here. None at all is fine: ssh picks one.
+// The other computer names its own login, and without a saved target it ends up in an ssh command here. None at all
+// is fine: ssh picks one.
 const LOGIN = /^(?:[a-z0-9_][\w.@+\\-]*\$?)?$/i;
 const HOST_KEY = /^((?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-[\w@.-]+) [A-Za-z0-9+/]+={0,3})(?:\s|$)/;
 
@@ -61,8 +62,7 @@ export function homeFacts(text) {
   const field = (word) => lines.find((line) => line.startsWith(`${word} `))?.slice(word.length + 1).trim() ?? "";
   const name = field("home").toLowerCase().replace(/\.local$/, "");
   const keys = [...new Set(lines.filter((line) => line.startsWith("key ")).map((line) => line.slice(4).match(HOST_KEY)?.[1]).filter(Boolean))];
-  const user = field("user");
-  return HOME_NAME.test(name) && LOGIN.test(user) && keys.length ? { home: `${name}.local`, user, keys } : null;
+  return HOME_NAME.test(name) && keys.length ? { home: `${name}.local`, user: field("user"), keys } : null;
 }
 
 const PIN = 'f="$HOME/.ssh/$1"; h=$2; shift 2; umask 077; mkdir -p "$HOME/.ssh" || exit 1; t=$(mktemp "$f.XXXXXX") || exit 1; for k in "$@"; do printf "%s %s\\n" "$h" "$k"; done > "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }';
@@ -72,7 +72,7 @@ export async function homeRoute(record, { run, remote }) {
   const { target, lan, away, key } = awayOf(record);
   if (!away) return null;
   const facts = homeFacts((await remote(["sh", "-c", HOME_FACTS]).catch(() => null))?.stdout);
-  if (!facts) return null;
+  if (!facts || (!target && !LOGIN.test(facts.user))) return null;
   const known = knownFile(record.name);
   const pinned = await run("sh", pinArgs(known, facts)).catch(() => null);
   if (pinned?.code !== 0 || (lan?.named && lan.ip === facts.home)) return null;
@@ -109,7 +109,21 @@ export async function knownHome(record, run) {
   return next ? { home, record: next } : null;
 }
 
+// Fleet up to 5.0.0 could save a home route whose destination ssh reads as an option. Such a computer goes back to its
+// away route; null for every other route.
+const LAN_OPTIONS = /^(?:-o (?:'(?:[^']|'\\'')*'|[^\s']+) |-p \d+ )*/;
+export function withoutBadHome(record) {
+  const { lan, away, key } = awayOf(record);
+  if (!lan || !unquote(lan.args.replace(LAN_OPTIONS, "")).startsWith("-")) return null;
+  return { ...record, target: "", via: rekeyed(away, key) };
+}
+
 export async function preferHome(record, { run, hc, exec, timeout, connected = true }) {
+  const repaired = withoutBadHome(record);
+  if (repaired) {
+    await reroute(record, repaired, hc);
+    return null;
+  }
   const remote = ([program, ...args]) => exec(program, args, { on: record.name, timeout });
   const found = await (connected ? homeRoute(record, { run, remote }) : knownHome(record, run)).catch(() => null);
   return found && (await reroute(record, found.record, hc)) ? found : null;

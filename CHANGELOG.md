@@ -44,7 +44,7 @@ the branch's rules.
 
 ### Security
 
-- The home route to another computer is saved only when the login name that computer reports is a plain account name. Anything else keeps the route you have.
+- The home route to another computer is saved only when the login name that computer reports is a plain account name. Anything else keeps the route you have, and a home route saved earlier with such a name goes back to the usual one.
 
 ## [5.0.0] - 2026-12-16
 
