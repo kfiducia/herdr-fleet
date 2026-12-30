@@ -28,11 +28,11 @@ in version.json, which the stable updater offers. Versions follow
 [Keep a Changelog](https://keepachangelog.com). `npm run check:version` checks
 the branch's rules.
 
-## [Unreleased]
+## [5.1.0] - 2026-12-29
 
 ### Added
 
-- Projects groups sessions by the repo each one works in now. A space belongs where most of its tabs are; a session whose live folder has been in another repo for 30 seconds moves to that repo's space, or to a new space for the repo, with its terminal still running, and a second space at the same repo or folder (home included) joins the first while it is not on screen (name one to keep both). Before, every agent started at home piled into whichever space was open there and showed under that space's repo. A worktree is a repo of its own, and outside a repo each folder is a place of its own, so tabs in `~/notes` and `~/Downloads` end up in two spaces. Left where they are: spaces you named, the tab you are looking at, a tab whose split panes are in different places, a tab you move to another space yourself from now on (remembered across restarts), folders outside your home folder and other computers' tabs. Only the window in front moves tabs. It is on for everyone, and the spaces you have now are sorted this way too after the update; Sort → "Move sessions to their repo" turns it off.
+- Projects groups sessions by the repo each one works in now. A space belongs where most of its tabs are; a session whose live folder has been in another repo for 30 seconds moves to that repo's space, or to a new space for the repo, with its terminal still running, and a second space at the same repo or folder (home included) joins the first while it is not on screen (name one to keep both). Before, every agent started at home piled into whichever space was open there and showed under that space's repo. A worktree is a repo of its own, and outside a repo each folder is a place of its own, so tabs in `~/notes` and `~/Downloads` end up in two spaces. Left where they are: spaces you named, the tab you are looking at, a tab whose split panes are in different places, a tab you move to another space yourself from now on (remembered across restarts), folders outside your home folder and other computers' tabs. Only the window in front moves tabs. It needs a Herdr that can move a tab to another space, which the official one can't do yet (0.1.21): there nothing moves and the switch is hidden. Elsewhere it is on, and the spaces you have now are sorted this way too after the update; Sort → "Move sessions to their repo" turns it off.
 
 ### Changed
 
@@ -41,6 +41,7 @@ the branch's rules.
 ### Fixed
 
 - Simulator finds Xcode's `simctl` and an Android SDK outside your home folder. It asked the runtime to look at those paths, which it refuses, so the panel said "`…/simctl` is outside every granted read root" and listed no devices. It asks the shell instead, the way the tab bar asks whether `gh` or `docker` is here.
+- Each `herdr-ask` sounds once. One that left Needs you and came back, or showed in a second window, could ring again.
 
 ### Security
 
