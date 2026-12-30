@@ -23,7 +23,7 @@ export function awayOf(record) {
 }
 
 export async function resolvedHost(target, run) {
-  const r = await run("ssh", ["-G", destinationOf(target).dest]).catch(() => null);
+  const r = await run("ssh", ["-G", "--", destinationOf(target).dest]).catch(() => null);
   if (r?.code !== 0) return null;
   const settings = sshSettings(r.stdout);
   const key = settings.hostkeyalias && settings.hostkeyalias !== "none" ? settings.hostkeyalias : settings.hostname;
@@ -32,7 +32,7 @@ export async function resolvedHost(target, run) {
 
 export function lanRecord(record, host, { hostKey = "", user = "", known = "" } = {}) {
   const { away, target, key } = awayOf(record);
-  if (!away) return null;
+  if (!away || lanDest(host, { target, user }).dest.startsWith("-")) return null;
   const via = rekeyed(lanFirst(lanArgs(host, { target, user, hostKey, known }), away), key);
   return via === record.via ? null : { ...record, target: "", via };
 }
@@ -52,6 +52,8 @@ export const HOME_FACTS = [
 ].join("; ");
 
 const HOME_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// The other computer names its own login, and it ends up in an ssh command here. None at all is fine: ssh picks one.
+const LOGIN = /^(?:[a-z0-9_][\w.@+\\-]*\$?)?$/i;
 const HOST_KEY = /^((?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-[\w@.-]+) [A-Za-z0-9+/]+={0,3})(?:\s|$)/;
 
 export function homeFacts(text) {
@@ -59,7 +61,8 @@ export function homeFacts(text) {
   const field = (word) => lines.find((line) => line.startsWith(`${word} `))?.slice(word.length + 1).trim() ?? "";
   const name = field("home").toLowerCase().replace(/\.local$/, "");
   const keys = [...new Set(lines.filter((line) => line.startsWith("key ")).map((line) => line.slice(4).match(HOST_KEY)?.[1]).filter(Boolean))];
-  return HOME_NAME.test(name) && keys.length ? { home: `${name}.local`, user: field("user"), keys } : null;
+  const user = field("user");
+  return HOME_NAME.test(name) && LOGIN.test(user) && keys.length ? { home: `${name}.local`, user, keys } : null;
 }
 
 const PIN = 'f="$HOME/.ssh/$1"; h=$2; shift 2; umask 077; mkdir -p "$HOME/.ssh" || exit 1; t=$(mktemp "$f.XXXXXX") || exit 1; for k in "$@"; do printf "%s %s\\n" "$h" "$k"; done > "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }';
