@@ -75,26 +75,6 @@ test("A login that is not a plain account name gives no home route, and nothing 
   assert.equal(lanRecord(record, home, { user: "-ada", hostKey: home, known }), null, "a route is never saved with a destination ssh reads as an option");
 });
 
-test("A home route saved with a destination ssh reads as an option goes back to the away route", async () => {
-  const { preferHome, withoutBadHome } = await route("preferHome", "withoutBadHome");
-  const signIn = await sign();
-  const away = "tailscale ssh ada@100.64.1.2";
-  const viaFor = (user, over = away) => signIn.lanFirst(signIn.lanArgs(home, { user, hostKey: home, known }), over);
-  for (const user of ["-ada", "-oUser=ada", "-oUser=ada l", "-oUser=ada'l"]) {
-    const bad = { ...saved, target: "", via: viaFor(user) };
-    const changes = machineChanges({ rows: [bad] });
-    const untouched = async () => assert.fail(`reached a computer for ${user}`);
-    assert.equal(await preferHome(bad, { run: untouched, exec: untouched, hc: changes.hc }), null);
-    assert.deepEqual(changes.calls.map((args) => args[1]), ["rm", "add"], user);
-    assert.equal(changes.calls[1][changes.calls[1].indexOf("--via") + 1], away);
-    assert.ok(changes.calls[1].includes(saved.session));
-  }
-  const keyed = (via) => signIn.keyedRoute({ via }).keyed(key);
-  assert.equal(withoutBadHome({ ...saved, target: "", via: keyed(viaFor("-ada", greyAway)) }).via, keyed(greyAway), "the fleet key stays");
-  const fine = [saved.via, away, greyAway, viaFor("ada"), viaFor(""), viaFor("CORP\\ada"), namedVia(signIn), keyed(namedVia(signIn)), await oldVia("ada@10.0.0.7", greyAway)];
-  for (const via of fine) assert.equal(withoutBadHome({ ...saved, target: via ? "" : saved.target, via }), null, via);
-});
-
 const homeCheck = (name, probe = success(""), pub = hostKey) => {
   const calls = [];
   return {

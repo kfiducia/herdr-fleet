@@ -109,21 +109,7 @@ export async function knownHome(record, run) {
   return next ? { home, record: next } : null;
 }
 
-// Fleet up to 5.0.0 could save a home route whose destination ssh reads as an option. Such a computer goes back to its
-// away route; null for every other route.
-const LAN_OPTIONS = /^(?:-o (?:'(?:[^']|'\\'')*'|[^\s']+) |-p \d+ )*/;
-export function withoutBadHome(record) {
-  const { lan, away, key } = awayOf(record);
-  if (!lan || !unquote(lan.args.replace(LAN_OPTIONS, "")).startsWith("-")) return null;
-  return { ...record, target: "", via: rekeyed(away, key) };
-}
-
 export async function preferHome(record, { run, hc, exec, timeout, connected = true }) {
-  const repaired = withoutBadHome(record);
-  if (repaired) {
-    await reroute(record, repaired, hc);
-    return null;
-  }
   const remote = ([program, ...args]) => exec(program, args, { on: record.name, timeout });
   const found = await (connected ? homeRoute(record, { run, remote }) : knownHome(record, run)).catch(() => null);
   return found && (await reroute(record, found.record, hc)) ? found : null;
