@@ -36,6 +36,11 @@ export const RETIRED = {
   "layout:fleet": { "cmd-ctrl-alt-shift-enter": "fleet-board.answer" },
 };
 
+// A key's command: keys.json holds either the command alone or an object naming it (with the
+// app command the macOS menu should name, when Fleet's own keys carry a hint beside them).
+const command = (binding) => (binding && typeof binding === "object" ? binding.command : binding);
+const sameCommand = (have, ships) => typeof have === "string" && typeof ships === "object" && ships !== null && ships.command === have;
+
 export function mergeKeys(mine, shipped) {
   const out = structuredClone(mine);
   const added = [];
@@ -46,10 +51,13 @@ export function mergeKeys(mine, shipped) {
       if (out[section]) {
         for (const [key, action] of Object.entries(binds)) {
           const have = out[section][key];
-          const moved = have !== undefined && MOVED[section]?.[key] === have && have !== action;
-          if (have !== undefined && !moved) continue;
-          out[section] = { ...out[section], [key]: action };
-          added.push(`${section} ${key}${moved ? ` (was ${have})` : ""}`);
+          const moved = have !== undefined && MOVED[section]?.[key] === command(have) && command(have) !== command(action);
+          // Bound to what Fleet ships, and the key is still Fleet's own: it takes whatever Fleet
+          // ships beside the command now (a hint, when the menu asks for one). An edit is yours.
+          const carried = have !== undefined && !moved && sameCommand(have, action);
+          if (have !== undefined && !(moved || carried)) continue;
+          out[section] = { ...out[section], [key]: structuredClone(action) };
+          added.push(`${section} ${key}${moved || carried ? ` (was ${command(have)})` : ""}`);
         }
         continue;
       }
@@ -68,7 +76,7 @@ export function mergeKeys(mine, shipped) {
   }
   for (const [section, gone] of Object.entries(RETIRED)) {
     for (const [key, action] of Object.entries(gone)) {
-      if (out[section]?.[key] !== action || shipped[section]?.[key] !== undefined) continue;
+      if (command(out[section]?.[key]) !== command(action) || shipped[section]?.[key] !== undefined) continue;
       const { [key]: _, ...rest } = out[section];
       out[section] = rest;
       added.push(`${section} ${key} removed (was ${action}, no longer shipped)`);

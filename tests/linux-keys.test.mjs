@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { clone, context, exec, load, repoText, temporary } from "./helpers.mjs";
 import { loadSettings } from "./mod-fixtures.mjs";
 import { installedUpdater } from "./update-harness.mjs";
+import { clone, context, exec, load, repoText, temporary } from "./helpers.mjs";
+import { command } from "../fleet/mods/fleet-settings/platform-linux-keys.js";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const readKeys = (file) => JSON.parse(repoText(file));
@@ -39,8 +40,8 @@ test("Linux keys leave Omarchy's chords alone, keep every action, and do not bin
     const forms = chords.map(canonical);
     assert.equal(new Set(forms).size, forms.length, `${section} binds a chord twice`);
     for (const chord of chords) assert.equal(takenByOmarchy(chord), false, `${section} ${chord} is one Omarchy takes`);
-    const actions = new Set(Object.values(bindings));
-    for (const action of Object.values(mac[section])) assert.ok(actions.has(action), `${section} no longer binds ${action}`);
+    const actions = new Set(Object.values(bindings).map(command));
+    for (const binding of Object.values(mac[section])) assert.ok(actions.has(command(binding)), `${section} no longer binds ${command(binding)}`);
   }
   assert.equal(JSON.stringify(linuxKeymap(linux)), JSON.stringify(linux), "rewriting the Linux keys changes them");
 });
@@ -110,7 +111,9 @@ test("A Mac keys file moves fleet and Herdr to Linux keys, and a second run chan
   const first = migrateToLinux(user, mac);
   assert.equal(first.changed, true);
   for (const [section, bindings] of Object.entries(linux)) {
-    for (const [chord, action] of Object.entries(bindings)) assert.equal(first.keys[section][chord], action, `${section} ${chord}`);
+    // The binding arrives whole: a hinted one keeps the command the menu may name it by, which is
+    // not the chord it happens to sit on once Omarchy's own take the chord.
+    for (const [chord, action] of Object.entries(bindings)) assert.deepEqual(first.keys[section][chord], action, `${section} ${chord}`);
   }
   assert.equal(first.keys.global["cmd-q"], undefined);
   assert.equal(first.keys.global["ctrl-shift-q"], "app.quit");

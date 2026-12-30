@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
-import { load, clone, gpuiHost, drawingHost, popoverHost, CHROME_NIGHT, fieldWith } from "./helpers.mjs";
 import { mountFooter } from "./mod-fixtures.mjs";
+import { load, clone, gpuiHost, drawingHost, popoverHost, CHROME_NIGHT, fieldWith } from "./helpers.mjs";
+import { command } from "../fleet/mods/fleet-settings/platform-linux-keys.js";
 
 const TABLE = JSON.parse(readFileSync(new URL("../fleet/keys.json", import.meta.url), "utf8"));
-export const BINDINGS = [...Object.entries(TABLE).flatMap(([section, keys]) => Object.entries(keys).map(([chord, action]) => ({ section, keys: chord, action }))),
+// As Herdr hands them over: the command the key runs, whatever keys.json writes beside it.
+export const BINDINGS = [...Object.entries(TABLE).flatMap(([section, keys]) => Object.entries(keys).map(([chord, binding]) => ({ section, keys: chord, action: command(binding) }))),
   { section: "app", keys: "cmd-t", action: "tab.new" }, { section: "app", keys: "cmd-w", action: "tab.close" }];
 
 export async function paneMenu({ pane = {}, terminal = {}, machine = null, agent = true, keys = [], parent = null, target = { pane: "p1", terminal: "T1" }, store = {}, exec = null } = {}) {

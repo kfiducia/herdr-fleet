@@ -5,6 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load, clone, settingsTape, settingsView } from "./helpers.mjs";
+import { command } from "../fleet/mods/fleet-settings/platform-linux-keys.js";
+const hint = (binding) => (binding && typeof binding === "object" ? binding.hint : undefined);
 
 const actions = () => load("fleet-settings/actions.js", ["GROUPS", "HERDRS", "ofRow", "familyChords", "conflictsOf", "rebound"]);
 
@@ -38,9 +40,21 @@ test("A new key says what it takes over, and keys.json comes back changed only w
   assert.equal(over["layout:fleet"]["cmd-d"], "fleet-strip.close", "a key taken over points at the new action");
 });
 
+test("rebinding a key drops Fleet's hint with the command it named", async () => {
+  const { rebound } = await actions();
+  const doc = { "layout:fleet": { "cmd-w": { command: "fleet-strip.close", hint: "pane.close" } } };
+  const next = rebound(doc, "layout:fleet", { set: { "cmd-w": "mine.close" } });
+  assert.deepEqual(clone(next["layout:fleet"]), { "cmd-w": "mine.close" },
+    "the hint named what ⌘W ran, and ⌘W runs something else now");
+});
+
 // macOS keys taken because you asked for them: ⌘⌥h is vim's left (with
 // ⌘⌥j/k/l), over Hide Others, while the Fleet layout shows.
 const ASKED = new Set(["cmd-alt-h", "ctrl-tab", "ctrl-shift-tab"]);
+
+// Fleet's own keys that took one of Herdr's, and the app command each now runs: the menu names
+// the verb by that command, so ⌘W reads Close Pane and ⇧⌘W Close Tab.
+const NAMED_BY_THE_MENU = { "layout:fleet cmd-w": "pane.close", "layout:fleet cmd-shift-w": "tab.close" };
 const ASKED_SWITCHER = {
   "layout:fleet ctrl-tab": "fleet-tabs.switch",
   "mod:fleet-menu ctrl-tab": "fleet-menu.next",
@@ -61,7 +75,8 @@ test("The Keys page lists Fleet's own keys only, and Reset knows them all", asyn
   const shipped = JSON.parse(readFileSync(new URL("../fleet/keys.json", import.meta.url), "utf8"));
   assert.deepEqual(clone(DEFAULT_KEYS["fleet/keys.json"]), shipped, "regenerate fleet-settings/defaults.js from fleet/keys.json");
   for (const [section, map] of Object.entries(shipped)) {
-    for (const [chord, action] of Object.entries(map)) {
+    for (const [chord, binding] of Object.entries(map)) {
+      const action = command(binding);
       if (action === "terminal") continue;
       const asked = ASKED_SWITCHER[`${section} ${chord}`];
       if (asked) assert.equal(action, asked, `${section} ${chord}`);
@@ -124,15 +139,25 @@ const MACOS = ["cmd-alt-d", "cmd-alt-h", "cmd-h", "cmd-m", "cmd-q", "cmd-tab", "
 test("Fleet's keys never give Herdr's or macOS's keys another meaning", () => {
   const fleet = JSON.parse(readFileSync(new URL("../fleet/keys.json", import.meta.url), "utf8"));
   const theirs = herdrKeys();
+  // Herdr's own commands are the only ones a key may name: the menu reads the name, so a hint
+  // pointing at anything else is a label for a command that isn't there.
+  const HERDR_COMMANDS = new Set([...theirs.values()].map((value) => String(value).split(":")[0]));
   const wrong = [];
   for (const [section, keys] of Object.entries(fleet)) {
-    for (const [chord, action] of Object.entries(keys)) {
+    for (const [chord, binding] of Object.entries(keys)) {
+      const action = command(binding);
       if (MACOS.includes(chord) && !ASKED.has(chord)) wrong.push(`${section} ${chord} is macOS's`);
       const asked = ASKED_SWITCHER[`${section} ${chord}`];
       if (asked) { if (action !== asked) wrong.push(`${section} ${chord}: approved ${asked}, found ${action}`); continue; }
       if (!theirs.has(chord) || ASKED.has(chord)) continue;
       const herdrAction = String(theirs.get(chord)).split(":")[0];
       if (!SAME_AS_HERDR[herdrAction]?.test(action)) wrong.push(`${section} ${chord}: Herdr's ${herdrAction}, Fleet's ${action}`);
+      // Standing in for one of Herdr's verbs is allowed because the verb is a narrower one: the
+      // key says which, so Herdr's menu can name the key by what it now does. A hint that names
+      // anything else would put a lie on the menu.
+      const named = NAMED_BY_THE_MENU[`${section} ${chord}`];
+      if (named) assert.equal(hint(binding), named, `${section} ${chord}: the menu names it by this command`);
+      if (hint(binding) && !HERDR_COMMANDS.has(hint(binding))) wrong.push(`${section} ${chord}: hinted ${hint(binding)}, which is not one of Herdr's commands`);
     }
   }
   const stays = ["cmd-shift-]", "cmd-shift-[", "alt-]", "alt-[", "ctrl-pagedown", "ctrl-pageup"];

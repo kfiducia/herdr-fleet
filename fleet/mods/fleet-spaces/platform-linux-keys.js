@@ -60,7 +60,12 @@ const reported = (chord) => {
   const { mods, key } = parse(chord);
   return mods.has("shift") && SHIFTED[key] ? chordOf(new Set([...mods].filter((mod) => mod !== "shift")), SHIFTED[key]) : null;
 };
-const familyOf = (action) => String(action).replace(/-(?:left|right|up|down|\d+)$/, "");
+// A key's binding, as keys.json holds it: the command on its own, or the command with the app
+// command the macOS menu should name beside it. Fleet's own close keys carry that hint, so
+// anything that groups, moves or compares bindings asks the command, never the whole binding.
+export const command = (binding) => (binding && typeof binding === "object" ? binding.command : binding);
+
+const familyOf = (action) => String(command(action)).replace(/-(?:left|right|up|down|\d+)$/, "");
 
 export const takenByOmarchy = (chord) => OMARCHY.has(asOmarchy(chord));
 
@@ -103,9 +108,9 @@ export function migrateToLinux(user, mac) {
     const moved = new Map(macEntries.map(([chord, action], i) => [chord, [action, linuxEntries[i][0]]]));
     const entries = Object.entries(user[name]).flatMap(([chord, action]) => {
       const [was, next] = moved.get(chord) ?? [];
-      if (was !== action) return [[chord, action]];
+      if (command(was) !== command(action)) return [[chord, action]];
       const alias = reported(next);
-      return [[next, action], ...(alias && shipped[name][alias] === action ? [[alias, action]] : [])];
+      return [[next, action], ...(alias && command(shipped[name][alias]) === command(action) ? [[alias, action]] : [])];
     });
     return [name, linuxSection(Object.fromEntries(entries))];
   }));

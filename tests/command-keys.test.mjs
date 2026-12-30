@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fixture, loadMod } from "./perf-harness.mjs";
+import { command } from "../fleet/mods/fleet-settings/platform-linux-keys.js";
 
 // Herdr loses a host call started in the turn a reloaded view mounts: it never settles and its command goes nowhere.
 function commands(f) {
@@ -89,7 +90,7 @@ const recording = (ran) => (f) => {
 
 test("Every Command chord of the tab bar in fleet/keys.json goes through the keymap to its handler: Cmd+1 to Cmd+9 across nine tabs, Simulator, Arrange and fleet help", async () => {
   const keymap = JSON.parse(readFileSync(new URL("../fleet/keys.json", import.meta.url), "utf8"))["layout:fleet"];
-  const chords = Object.entries(keymap).filter(([chord, action]) => chord.startsWith("cmd-") && TAB_BAR.some((owned) => action.startsWith(owned)));
+  const chords = Object.entries(keymap).filter(([chord, binding]) => chord.startsWith("cmd-") && TAB_BAR.some((owned) => command(binding).startsWith(owned)));
   assert.deepEqual(chords.map(([chord]) => chord), ["cmd-alt-t", ...Array.from({ length: 9 }, (_, i) => `cmd-${i + 1}`), "cmd-shift-s", "cmd-shift-/"]);
   const ran = [], arranged = [];
   const tabs = await mount("fleet-tabs/main.js", "Tabs", {}, keymap["cmd-1"], () => {}, recording(ran));

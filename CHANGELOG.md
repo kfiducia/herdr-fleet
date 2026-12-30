@@ -38,6 +38,19 @@ the branch's rules.
 
 - Reading a session clears its `herdr-ask`. Ten seconds with it in front of you takes it out of Needs you, here and on the board, the menu bar and the phone; before, only a reply did, so an ask you had dealt with elsewhere stayed red for days. Flicking past a session doesn't count, nor does a session on screen while you are away: the ten seconds start when you use the keyboard or mouse (on Linux and Windows: when you move to the session). While a second Herdr window is open, only a reply clears an ask. Approval prompts still stay until you answer them.
 
+### Changed
+
+- ⌘W and ⇧⌘W now say which Herdr command they run, so Herdr's File menu can name the verb by the
+  key that fires: `"cmd-w": { "command": "fleet-strip.close", "hint": "pane.close" }`. The menu
+  reads **Close Pane ⌘W** and **Close Tab ⇧⌘W** — what Fleet actually does — instead of the
+  inverse, where **Close Tab ⌘W** closed one column and **Close Pane ⇧⌘W** took the whole strip.
+  A verb with no key says so (`⌘W (unbound)`) rather than going quiet. An install carries the pair
+  into a `layout:fleet` section you edited yourself while the chord still pointed at
+  `fleet-strip.close` or `fleet-strip.close-tab`, the way it carried `⌘⇧W` over when that key was
+  the pane's; a chord pointing at another command stays exactly as you wrote it, and so does a
+  binding you hinted yourself. Rebinding one of these keys on the Keys page writes your command
+  back on its own, which drops Fleet's hint with the command it named.
+
 ### Fixed
 
 - Simulator finds Xcode's `simctl` and an Android SDK outside your home folder. It asked the runtime to look at those paths, which it refuses, so the panel said "`…/simctl` is outside every granted read root" and listed no devices. It asks the shell instead, the way the tab bar asks whether `gh` or `docker` is here.
@@ -46,6 +59,15 @@ the branch's rules.
 ### Security
 
 - The home route to another computer is saved only when the login name that computer reports is a plain account name. Anything else keeps the route you have.
+
+### Upgrade
+
+- Update Herdr before this Fleet. A Herdr that doesn't read `hint` refuses the whole binding
+  (`unknown key binding field "hint"; use command and args`), so ⌘W and ⇧⌘W would stop closing
+  anything until you update; the old plain-string keys keep working to the end. To check, install
+  once with `sh ./scripts/local-install.sh`, open a Fleet window and press ⌘W on one column: it
+  asks, in Fleet's own dialog, naming the agent that stays. Then open Herdr's File menu: the first
+  two items carry ⌘W and ⇧⌘W, and neither closes more than it promises.
 
 ## [5.0.0] - 2026-12-16
 
