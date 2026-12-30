@@ -519,7 +519,7 @@ export default class Spaces extends RetryingView {
     const switchOn = shown("sidebar.switch", true, map) !== false;
     const view = switchOn ? this.view : "spaces";
     const finding = Boolean(this.finding && !collapsed);
-    const orders = { order: this.order, statusOrder: this.statusOrder, threadOrder: this.threadOrder, threadGroup: Boolean(this.threadGroup), repoTabs: canMoveTabs() ? this.repoTabs !== false : null };
+    const orders = { order: this.order, statusOrder: this.statusOrder, threadOrder: this.threadOrder, threadGroup: Boolean(this.threadGroup), repoTabs: this.movesTabs() ? this.repoTabs !== false : null };
     const { latest = null, channel = null, tag = null, refused = null, installs = null } = shared(UPDATE_STATE) ?? {};
     return {
       header: { piece: "header", view, collapsed, tools: this.toolsOpen === true, sortOpen: this.orderOpen ?? null, ...orders,
@@ -1422,6 +1422,9 @@ export default class Spaces extends RetryingView {
     this.placeTabs(sp, ps, now, active, cx);
   }
 
+  // Asked once: a running Herdr's commands don't change.
+  movesTabs() { return (this.tabsMovable ??= canMoveTabs()); }
+
   // Each session's tab to the space of the repo it works in now (repo-tabs.js). Moves into open spaces go at once;
   // a place with no space gets one, one at a time. A tab you moved yourself (Move to, or Herdr's own tab move)
   // stays where you put it.
@@ -1442,7 +1445,7 @@ export default class Spaces extends RetryingView {
       for (const p of bare) label(p.terminal, STAY_LABEL, "1");
     }
     // Only the window in front places tabs: two windows' sidebars would race for the same tab.
-    if (this.repoTabs === false || !canMoveTabs() || !active || (sp.length < 2 && !sp.some((s) => (s.tabs?.length ?? 0) > 1))) { this.steadyTabs?.reset(); return; }
+    if (this.repoTabs === false || !this.movesTabs() || !active || (sp.length < 2 && !sp.some((s) => (s.tabs?.length ?? 0) > 1))) { this.steadyTabs?.reset(); return; }
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
     this.leftovers ??= new Leftovers();
