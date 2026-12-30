@@ -66,8 +66,10 @@ test("A login that is not a plain account name gives no home route, and nothing 
   const answers = (user) => ({ run: async () => success(""), remote: async () => success(loggedIn(user)) });
   const record = { name: "grey", target: "", via: "tailscale ssh ada@100.64.1.2" };
   for (const user of ["-ada", "-oUser=ada", "ada l", "ada;l", "$ada", "ada'l"]) {
-    const run = async () => assert.fail(`ran a command for ${user}`);
+    const ran = [];
+    const run = async (...call) => { ran.push(call); return success(""); };
     assert.equal(await homeRoute(record, { run, remote: async () => success(loggedIn(user)) }), null, user);
+    assert.deepEqual(ran, [], `ran a command for ${user}`);
     assert.ok(await homeRoute(saved, answers(user)), `a saved login is used instead of ${user}`);
   }
   for (const user of ["", "ada", "ada.l", "ada_l-2", "CORP\\ada", "ada@corp.example", "svc$"]) assert.ok(await homeRoute(record, answers(user)), user);
