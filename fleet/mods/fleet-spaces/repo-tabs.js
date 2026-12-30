@@ -3,7 +3,7 @@
 // space there (tab.move keeps its terminals running), or to a new one. A place is a repo (its top), else the folder
 // itself. Only folders inside home on this computer are read; the rest stay where they are, as do spaces you named,
 // the tab you are looking at, a tab whose panes disagree and a tab you moved yourself.
-import { spaces, panes, run, hc } from "herdr";
+import { commands, spaces, panes, run, hc } from "herdr";
 import { exists } from "fs/promises";
 import { paths } from "./platform-paths.js";
 import { retry, tryOr } from "./pure.js";
@@ -117,6 +117,11 @@ export class Repos {
     return there ? dir : this.topOf(paths.dirname(dir));
   }
 }
+
+// Whether this Herdr can take a tab to another space. The official one can't yet (0.1.21): its tab.move has no
+// `space` and refuses one, so nothing is moved there and no space is made for a tab that would never arrive.
+let movable;
+export const canMoveTabs = () => (movable ??= tryOr(() => commands().some((c) => c.name === "tab.move" && c.args.some((a) => a.name === "space")), false));
 
 // Whether a tab is still in space `from` and nobody is looking at it: asked again just before it moves, since
 // you may have clicked it since the look that chose the move.

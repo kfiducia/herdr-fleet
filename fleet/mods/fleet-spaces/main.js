@@ -47,7 +47,7 @@ import { agentHint } from "./conversation-at.js";
 import { heldOn } from "./conversation-on.js";
 import { land } from "./recent.js";
 import { ownTree, cwdIn } from "./own-tree.js";
-import { Repos, Steady, ByHand, Leftovers, misplacedTabs, moveInto, moveIntoNew, STAY_LABEL } from "./repo-tabs.js";
+import { Repos, Steady, ByHand, Leftovers, canMoveTabs, misplacedTabs, moveInto, moveIntoNew, STAY_LABEL } from "./repo-tabs.js";
 // Shared by every window's Spaces view: the tabs one of them just asked to move (repo-tabs.js ByHand).
 const REPO_MOVES = "fleet.repoMoves";
 // How often a tab you moved asks again for the label that keeps it put, while the label has not landed.
@@ -519,7 +519,7 @@ export default class Spaces extends RetryingView {
     const switchOn = shown("sidebar.switch", true, map) !== false;
     const view = switchOn ? this.view : "spaces";
     const finding = Boolean(this.finding && !collapsed);
-    const orders = { order: this.order, statusOrder: this.statusOrder, threadOrder: this.threadOrder, threadGroup: Boolean(this.threadGroup), repoTabs: this.repoTabs !== false };
+    const orders = { order: this.order, statusOrder: this.statusOrder, threadOrder: this.threadOrder, threadGroup: Boolean(this.threadGroup), repoTabs: canMoveTabs() ? this.repoTabs !== false : null };
     const { latest = null, channel = null, tag = null, refused = null, installs = null } = shared(UPDATE_STATE) ?? {};
     return {
       header: { piece: "header", view, collapsed, tools: this.toolsOpen === true, sortOpen: this.orderOpen ?? null, ...orders,
@@ -1442,7 +1442,7 @@ export default class Spaces extends RetryingView {
       for (const p of bare) label(p.terminal, STAY_LABEL, "1");
     }
     // Only the window in front places tabs: two windows' sidebars would race for the same tab.
-    if (this.repoTabs === false || !active || (sp.length < 2 && !sp.some((s) => (s.tabs?.length ?? 0) > 1))) { this.steadyTabs?.reset(); return; }
+    if (this.repoTabs === false || !canMoveTabs() || !active || (sp.length < 2 && !sp.some((s) => (s.tabs?.length ?? 0) > 1))) { this.steadyTabs?.reset(); return; }
     this.repos ??= new Repos(home());
     this.steadyTabs ??= new Steady();
     this.leftovers ??= new Leftovers();
@@ -3067,7 +3067,7 @@ export default class Spaces extends RetryingView {
     const { orders, current, key, head } = sortOf(view, look, { ORDERS, STATUS_ORDERS, THREAD_ORDERS, DEFAULT_ORDER });
     const ticked = (label, on, onClick) => ({ label, icon: on ? "check" : null, onClick });
     const grouped = view === "threads" ? [ticked("Grouped by project", threadGroup, () => this.setOrder("threadGroup", !threadGroup))]
-      : view === "spaces" ? [ticked("Move sessions to their repo", repoTabs !== false, () => this.setOrder("repoTabs", repoTabs === false))] : [];
+      : view === "spaces" && repoTabs !== null ? [ticked("Move sessions to their repo", repoTabs !== false, () => this.setOrder("repoTabs", repoTabs === false))] : [];
     return menu({ items: [
       { heading: head },
       ...Object.keys(orders).map((mode) => ticked(orders[mode], mode === current, () => this.setOrder(key, mode))),

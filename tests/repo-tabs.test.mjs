@@ -244,10 +244,11 @@ test("ByHand: a tab moved by none of the windows' sidebars is yours; theirs, eve
 });
 
 // The sidebar's own placeTabs, over a small Herdr whose repos are already known.
-async function sidebar(spacesNow) {
+const tabMove = (...args) => () => [{ name: "tab.move", about: "", args: args.map((name) => ({ name, required: false })) }];
+async function sidebar(spacesNow, commands = tabMove("id", "index", "by", "space")) {
   const state = { calls: [], labels: [], store: {}, spaces: spacesNow };
   const { Spaces } = await load("fleet-spaces/main.js", ["Spaces"], {
-    spaces: () => clone(state.spaces), panes: () => [], terminals: () => clone(state.terminals ?? []),
+    commands, menu: ({ items }) => { state.menu = items; return null; }, spaces: () => clone(state.spaces), panes: () => [], terminals: () => clone(state.terminals ?? []),
     shared: (k) => state.store[k], setShared: (k, v) => { state.store[k] = v; },
     run: (name, args) => state.calls.push([name, args]),
     hc: async (args) => { state.labels.push(args); return { code: 0, stdout: "", stderr: "" }; },
@@ -331,6 +332,27 @@ test("Two spaces at one repo become one while the later is off screen; one you l
   assert.deepEqual(moves(misplacedTabs(off, ps, repoAt, { skip: new Set(["c"]) })), [["d", "mobile", "/Users/me/app"]], "a tab you placed there yourself stays");
   const guess = [pane("a", "/Users/me/app"), pane("b", "/Users/me/unknown"), pane("h", HOME), pane("c", "/Users/me/app"), pane("d", "/Users/me/app")];
   assert.deepEqual(moves(misplacedTabs(off, guess, repoAt)), [], "the first space has a folder not known: nothing joins it");
+});
+
+test("A Herdr that can't take a tab to another space gets no moves and no new spaces, and the Sort menu doesn't offer it", async () => {
+  const { STEADY_MS } = await lib();
+  const start = () => [space("home", [tab("a", { cwd: HOME }), tab("b", { cwd: "/Users/me/fleet" }), tab("c", { cwd: "/Users/me/app" })]), space("fleet", [tab("d", { cwd: "/Users/me/fleet" })])];
+  const offered = ({ view, state }) => {
+    state.menu = null;
+    view.sortMenu({ ...view.looks().header, view: "spaces" });
+    return state.menu.some((item) => item.label === "Move sessions to their repo");
+  };
+  for (const commands of [tabMove("id", "index", "by"), () => [], () => { throw new Error("no list"); }]) {
+    const official = await sidebar(start(), commands);
+    for (const now of [0, STEADY_MS, 2 * STEADY_MS]) official.look(now);
+    assert.deepEqual(official.state.calls, []);
+    assert.ok(!official.view.placingTab, "no new space is started either");
+    assert.equal(offered(official), false);
+  }
+  const fork = await sidebar(start());
+  fork.look(0); fork.look(STEADY_MS);
+  assert.deepEqual(clone(fork.state.calls), [["tab.move", { id: "b", space: "fleet" }]]);
+  assert.equal(offered(fork), true);
 });
 
 test("placeTabs joins a second space through tab.move and records it as its own move", async () => {
