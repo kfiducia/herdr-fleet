@@ -23,7 +23,7 @@ export function awayOf(record) {
 }
 
 export async function resolvedHost(target, run) {
-  const r = await run("ssh", ["-G", destinationOf(target).dest]).catch(() => null);
+  const r = await run("ssh", ["-G", "--", destinationOf(target).dest]).catch(() => null);
   if (r?.code !== 0) return null;
   const settings = sshSettings(r.stdout);
   const key = settings.hostkeyalias && settings.hostkeyalias !== "none" ? settings.hostkeyalias : settings.hostname;
@@ -32,7 +32,7 @@ export async function resolvedHost(target, run) {
 
 export function lanRecord(record, host, { hostKey = "", user = "", known = "" } = {}) {
   const { away, target, key } = awayOf(record);
-  if (!away) return null;
+  if (!away || lanDest(host, { target, user }).dest.startsWith("-")) return null;
   const via = rekeyed(lanFirst(lanArgs(host, { target, user, hostKey, known }), away), key);
   return via === record.via ? null : { ...record, target: "", via };
 }
@@ -52,6 +52,9 @@ export const HOME_FACTS = [
 ].join("; ");
 
 const HOME_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// The other computer names its own login, and without a saved target it ends up in an ssh command here. None at all
+// is fine: ssh picks one.
+const LOGIN = /^(?:[a-z0-9_][\w.@+\\-]*\$?)?$/i;
 const HOST_KEY = /^((?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-[\w@.-]+) [A-Za-z0-9+/]+={0,3})(?:\s|$)/;
 
 export function homeFacts(text) {
@@ -69,7 +72,7 @@ export async function homeRoute(record, { run, remote }) {
   const { target, lan, away, key } = awayOf(record);
   if (!away) return null;
   const facts = homeFacts((await remote(["sh", "-c", HOME_FACTS]).catch(() => null))?.stdout);
-  if (!facts) return null;
+  if (!facts || (!target && !LOGIN.test(facts.user))) return null;
   const known = knownFile(record.name);
   const pinned = await run("sh", pinArgs(known, facts)).catch(() => null);
   if (pinned?.code !== 0 || (lan?.named && lan.ip === facts.home)) return null;

@@ -42,6 +42,10 @@ the branch's rules.
 
 - Simulator finds Xcode's `simctl` and an Android SDK outside your home folder. It asked the runtime to look at those paths, which it refuses, so the panel said "`…/simctl` is outside every granted read root" and listed no devices. It asks the shell instead, the way the tab bar asks whether `gh` or `docker` is here.
 
+### Security
+
+- The home route to another computer is saved only when the login name that computer reports is a plain account name. Anything else keeps the route you have.
+
 ## [5.0.0] - 2026-12-16
 
 ### Added

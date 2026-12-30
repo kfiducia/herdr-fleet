@@ -59,6 +59,24 @@ test("A computer supplies its lowercase home name, login and public keys without
   assert.equal(homeFacts(facts("desk", "junk")), null);
 });
 
+const loggedIn = (user) => facts().replace("user ada", `user ${user}`);
+
+test("A login that is not a plain account name gives no home route, and nothing is pinned or run", async () => {
+  const { homeRoute, lanRecord } = await route("homeRoute", "lanRecord");
+  const answers = (user) => ({ run: async () => success(""), remote: async () => success(loggedIn(user)) });
+  const record = { name: "grey", target: "", via: "tailscale ssh ada@100.64.1.2" };
+  for (const user of ["-ada", "-oUser=ada", "ada l", "ada;l", "$ada", "ada'l"]) {
+    const ran = [];
+    const run = async (...call) => { ran.push(call); return success(""); };
+    assert.equal(await homeRoute(record, { run, remote: async () => success(loggedIn(user)) }), null, user);
+    assert.deepEqual(ran, [], `ran a command for ${user}`);
+    assert.ok(await homeRoute(saved, answers(user)), `a saved login is used instead of ${user}`);
+  }
+  for (const user of ["", "ada", "ada.l", "ada_l-2", "CORP\\ada", "ada@corp.example", "svc$"]) assert.ok(await homeRoute(record, answers(user)), user);
+  assert.ok(lanRecord(record, home, { user: "ada", hostKey: home, known }));
+  assert.equal(lanRecord(record, home, { user: "-ada", hostKey: home, known }), null, "a route is never saved with a destination ssh reads as an option");
+});
+
 const homeCheck = (name, probe = success(""), pub = hostKey) => {
   const calls = [];
   return {
@@ -138,7 +156,7 @@ test("A disconnected computer can return through a home address using its alread
     return success("");
   };
   const found = await knownHome(saved, run);
-  assert.deepEqual(calls[0], ["ssh", ["-G", "ada@grey"]]);
+  assert.deepEqual(calls[0], ["ssh", ["-G", "--", "ada@grey"]]);
   const [program, args] = calls[1];
   assert.equal(program, "ssh");
   assert.ok(args.includes("HostKeyAlias=grey-away"));
