@@ -49,7 +49,7 @@ Brings in Kanso 4.3.0 to 4.5.1. Kanso 4.5.2 is left out: its new Sleep keeps a C
 - Picking a conversation from a project's Resume opens its tab even when the computer takes a moment to answer: the menu stays until it opens. Before, the menu could close first and nothing opened.
 - Tasks opens in a project with many saved steps instead of failing with "This view could not be re-rendered". Long lists of plans and steps show a page at a time, and an earlier plan's steps are read when you open it.
 - The tab bar no longer fails to draw now and then on a busy computer: it reads your keyboard shortcuts once instead of once for each icon and tab.
-- An agent's to-do steps no longer add its folder to your projects: the steps show in Tasks for that folder's space without a project. On macOS and Windows, a folder written in another case, accented letters included, is the same project (on macOS also in either Unicode form), and projects that were one folder in two cases become one, keeping their steps, pull requests, agent, panel settings and arrangements. Undo after Clear in Tasks keeps where each step was made.
+- An agent's to-do steps no longer add its folder to your projects: the steps show in Tasks for that folder's space without a project. On macOS and Windows, a folder written in another case, accented letters included, is the same project (on macOS also in either Unicode form), and projects on this computer that were one folder in two cases become one, keeping their steps, pull requests, agent, panel settings and arrangements. Undo after Clear in Tasks keeps where each step was made.
 
 ## [5.1.0] - 2026-12-29
 

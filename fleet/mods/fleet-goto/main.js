@@ -10,6 +10,7 @@ import { sessionRow } from "./session-row.js";
 import { shownName, helperName, subStatus, programOf } from "./marks.js";
 import { listedMachines } from "./machines.js";
 import { plural } from "./pure.js";
+import { withAsks } from "./ask.js";
 import { GOTO_ROWS, gotoRows, startAt, stepped } from "./goto-model.js";
 
 const FOCUS_AGAIN_MS = 600;
@@ -55,7 +56,11 @@ export default class GoTo extends View {
   }
 
   rows() {
-    return gotoRows({ spaces: spaces(), panes: panes(), terminals: terminals(), nameOf, helperName, helperStatus: subStatus, current: focused()?.terminal ?? null, query: this.query, earlier: this.earlier, machines: this.machines });
+    // Fleet: an agent that asked with herdr-ask waits on you here too, and its project comes first.
+    const live = terminals(), shown = withAsks(panes().map((p) => ({ ...p, address: p.terminal })), live);
+    const asking = new Set(shown.filter((p) => p.ask).map((p) => p.tab));
+    const places = spaces().map((s) => (s.tabs.some((tab) => asking.has(tab.id)) ? { ...s, status: "blocked" } : s));
+    return gotoRows({ spaces: places, panes: shown, terminals: live, nameOf, helperName, helperStatus: subStatus, current: focused()?.terminal ?? null, query: this.query, earlier: this.earlier, machines: this.machines });
   }
 
   pick(rows, at, reveal = true) {

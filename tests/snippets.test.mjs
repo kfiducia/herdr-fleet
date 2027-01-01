@@ -205,6 +205,10 @@ test("I can run a command in the focused terminal, but not while an agent is in 
   await startSnippet(panel, "current");
   assert.equal(hc.mock.callCount(), 1);
   assert.match(panel.words().join(" "), /An agent is in the focused terminal/);
+
+  Object.assign(active, { program: { name: "my-agent" }, status: "idle" });
+  await startSnippet(panel, "current");
+  assert.equal(hc.mock.callCount(), 1, "a program Herdr doesn't know that reports a status is an agent too");
 });
 
 test("I can run a command in a new tab, and a missing folder opens nothing and tells me why.", async (t) => {

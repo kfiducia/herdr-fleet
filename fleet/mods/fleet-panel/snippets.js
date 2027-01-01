@@ -25,7 +25,7 @@ const wordsOf = (error) => String(error?.message ?? error);
 async function sendHere(command) {
   const terminal = terminals().find((k) => k.address === focused()?.terminal);
   if (!terminal) throw new Error("Focus a terminal to run this command in");
-  if (terminal.program?.agent) throw new Error("An agent is in the focused terminal; focus a shell to run this command");
+  if (terminal.program?.agent || (terminal.status && !terminal.program?.shell)) throw new Error("An agent is in the focused terminal; focus a shell to run this command");
   const sent = await hc(["send", terminal.address, "--", command]);
   if (sent.code !== 0) throw new Error(String(sent.stderr || sent.stdout || "The terminal refused the command").trim());
 }

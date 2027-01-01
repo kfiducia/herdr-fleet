@@ -7,13 +7,16 @@ const field = (name) => new RegExp(String.raw`["']?${name}["']?\s*:\s*(${QUOTED}
 export const engineOf = (terminal) => [terminal?.report?.app, terminal?.status?.app, terminal?.agent, terminal?.program?.key]
   .map((name) => ENGINES[name ?? ""]).find(Boolean) ?? null;
 
+// Codex and Pi plans are found by folder: two of one in the same folder can't be told apart, so neither is read.
+const alone = (agents) => agents.filter((a) => a.engine === "claude" || agents.filter((b) => b.engine === a.engine && b.cwd === a.cwd).length === 1);
+
 export function planAgents(terminals, localOf) {
-  return terminals.flatMap((k) => {
+  return alone(terminals.flatMap((k) => {
     const engine = engineOf(k), who = localOf(k.address);
     const pid = k.foreground?.pid ?? k.pid, cwd = k.foreground?.cwd ?? k.cwd;
     if (!engine || !who || !cwd || (k.state && k.state !== "live")) return [];
     return [{ engine, who, pid: pid == null ? "" : String(pid), since: k.created_ms == null ? null : Number(k.created_ms), cwd: String(cwd) }];
-  });
+  }));
 }
 
 export const planArgs = (agents) => agents.flatMap((a) => [a.engine, a.who, a.pid, a.since == null ? "" : String(Math.floor(a.since / 1000)), a.cwd]);
@@ -107,5 +110,7 @@ export function planSql(plan, { now, since = null, q }) {
     `"by"=excluded."by", by_since=excluded.by_since, ${keep("started_at")}, ${keep("done_at")};`,
   ].join(" ");
   const gone = `DELETE FROM todos WHERE "by"=${q(plan.who)} AND substr(id, 1, ${prefix.length})=${q(prefix)} ${ids.length ? ` AND id NOT IN (${ids.map(q).join(", ")})` : ""};`;
-  return [...(rows.length ? [upsert] : []), gone];
+  // A new conversation in the same terminal: the one before it has ended, so its steps go to Earlier.
+  const before = `UPDATE todos SET by_since=${value(now)} WHERE "by"=${q(plan.who)} AND by_since IS ${value(since)} AND substr(id, 1, ${plan.engine.length + 1})=${q(`${plan.engine}:`)} AND substr(id, 1, ${prefix.length})<>${q(prefix)};`;
+  return [...(rows.length ? [upsert, before] : []), gone];
 }

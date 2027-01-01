@@ -115,7 +115,7 @@ test("on macOS one folder kept as two projects in different case becomes the one
     await db.run(`INSERT INTO projects(id,name,folder,machine,added,agent) VALUES('todo','demo','/Users/me/apps/demo','',1700000000000,'codex'),('mine','demo','/Users/me/Apps/demo','',1700000000123,NULL),('web','web','/Users/me/web','',1700000000456,NULL);
       INSERT INTO todos(id,project,text,created) VALUES('s1','todo','Pack',1),('s2','mine','Ship',2);
       INSERT INTO pr_repos(id,provider,host,owner,name,project_id) VALUES('r1','github','github.com','me','demo','todo');`);
-    const { Spaces } = await loadSpaces({ window: () => ({ platform }), spaces: () => [], home: () => "", shared: () => [], setShared: () => {}, fileApi: () => ({ existing: async (folders) => folders }) });
+    const { Spaces } = await loadSpaces({ window: () => ({ platform }), spaces: () => [], home: () => "", shared: () => [], setShared: () => {}, fileApi: () => ({ existing: async (folders) => folders, identity: async (folder) => folder.toLowerCase() }) });
     assert.deepEqual(clone((await new Spaces().publishRegistry(db)).map((p) => p.id)), shown, platform);
     const kept = platform === "macos" ? "mine" : "todo";
     assert.deepEqual(clone(await db.read("SELECT project FROM todos ORDER BY id;")).map((s) => s.project), [kept, "mine"], platform);
@@ -236,7 +236,7 @@ test("on macOS the panel and away state saved under a merged project's other spe
       INSERT INTO since_events(project,target,kind,text,at) VALUES(':/Users/me/apps/demo','pr:1','pr','Merged',6);`);
     const { Kdb: Upgraded } = await load("fleet-spaces/kdb.js", ["Kdb"], host);
     const opened = new Upgraded(databaseTimer, join(dir, "fleet"));
-    const { Spaces } = await loadSpaces({ ...host, spaces: () => [], machines: () => [], home: () => "", shared: () => [], setShared: () => {}, fileApi: () => ({ existing: async (folders) => folders }) });
+    const { Spaces } = await loadSpaces({ ...host, spaces: () => [], machines: () => [], home: () => "", shared: () => [], setShared: () => {}, fileApi: () => ({ existing: async (folders) => folders, identity: async (folder) => folder.toLowerCase() }) });
     await new Spaces().loadProjects(opened);
     const survivor = (await opened.projects()).find((p) => p.id === "mine");
     const key = projectKey(survivor);

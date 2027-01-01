@@ -6,7 +6,7 @@ import { appHome } from "herdr";
 import { mapSeries, parseOr } from "./pure.js";
 import { Database, lostCall } from "./platform-database.js";
 import { sqliteLimit, CALL_MS } from "./platform-sqlite.js";
-import { serviceOn, placeMatch, platformKnown } from "./platform-host.js";
+import { serviceOn, localName, platformKnown } from "./platform-host.js";
 import { systemApi } from "./platform-system.js";
 export { CALL_MS };
 
@@ -25,7 +25,10 @@ const notIn = (col, xs) => (xs.length ? `${col} NOT IN (${xs.map(q).join(",")})`
 export const pruneSinceSql = (now, { cap, keepMs }) => `DELETE FROM since_events WHERE at < ${n(now - keepMs)} OR id NOT IN (SELECT id FROM since_events ORDER BY id DESC LIMIT ${n(cap)});
   DELETE FROM since_observed WHERE at < ${n(now - keepMs)};`;
 export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-export const projectKey = (w, home = "") => placeMatch(`${w?.machine ?? ""}:${w?.folder || home}`);
+// Fleet: another computer's folder keeps its spelling in a saved key. Each mod learns that computer's platform on its own, so
+// folding it would give the sidebar and the tab bar two keys for one project.
+const savedPlace = (place, own) => foldPlace(place, (machine) => (machine ? null : own));
+export const projectKey = (w, home = "") => savedPlace(`${w?.machine ?? ""}:${w?.folder || home}`, localName());
 const exactly = (p) => `(id=${q(p.id)} AND folder=${q(p.folder)} AND machine=${q(p.machine)} AND removed IS ${p.removed == null ? "" : "NOT "}NULL)`;
 const unchanged = (rows) => `(SELECT count(*) FROM projects WHERE ${rows.map(exactly).join(" OR ") || "0"})=${rows.length}`;
 const machineAsRead = (machine, rows) => `(SELECT count(*) FROM projects WHERE machine=${q(machine)})=${rows.length} AND ${unchanged(rows)}`;
@@ -383,7 +386,7 @@ export class Kdb extends Database {
   async foldWith(send) {
     const keys = await send("SELECT project FROM panel_state UNION SELECT project FROM since_focus UNION SELECT project FROM since_events;");
     const own = await this.ownPlatform();
-    const moves = keys.map((k) => [k.project, this.placeIn(k.project, own)]).filter(([from, to]) => from !== to);
+    const moves = keys.map((k) => [k.project, savedPlace(k.project, own)]).filter(([from, to]) => from !== to);
     if (moves.length) await send(["BEGIN IMMEDIATE;", ...moves.flatMap(([from, to]) => keysMoved(from, to)), "COMMIT;"]);
     return moves.length;
   }

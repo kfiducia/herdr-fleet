@@ -106,7 +106,7 @@ const COMMON = [
   // One wake when a panel that was behind, or hidden, is in front again.
   { source: "fleet/mods/fleet-panel/front.js", copies: ["fleet/mods/fleet-containers/front.js", "fleet/mods/fleet-sim/front.js"] },
   // An agent's herdr-ask request (the fleet.ask label), read the same in the sidebar and on the board.
-  { source: "fleet/mods/fleet-spaces/ask.js", copies: ["fleet/mods/fleet-board/ask.js"] },
+  { source: "fleet/mods/fleet-spaces/ask.js", copies: ["fleet/mods/fleet-board/ask.js", "fleet/mods/fleet-goto/ask.js"] },
   { source: "fleet/mods/fleet-spaces/term-labels.js", copies: ["fleet/mods/fleet-board/term-labels.js", "fleet/mods/fleet-strip/term-labels.js"] },
   // The sidebar's session row and section heading, the same on the board.
   { source: "fleet/mods/fleet-spaces/session-row.js", copies: ["fleet/mods/fleet-board/session-row.js"] },

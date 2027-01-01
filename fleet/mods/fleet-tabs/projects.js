@@ -1,4 +1,4 @@
-import { localService, serviceOn, placeMatch } from "./platform-host.js";
+import { localService, localName, serviceOn, placeMatch } from "./platform-host.js";
 import { paths } from "./platform-paths.js";
 import { fileApi } from "./platform-files.js";
 import { repositoryApi } from "./platform-repositories.js";
@@ -34,6 +34,18 @@ export function sameFolders(projects) {
     const [keep, ...drop] = rows.toSorted((a, b) => Number(likelyPerson(b)) - Number(likelyPerson(a)) || Number(a.added) - Number(b.added) || String(a.id).localeCompare(String(b.id)));
     return { keep, drop };
   });
+}
+
+// Fleet: a Mac volume can tell App from app. Only this computer's projects merge, and on macOS only folders the disk says are one.
+export async function confirmedMerges(merges) {
+  const local = merges.filter(({ keep }) => !keep.machine);
+  if (!local.length || localName() !== "macos") return local;
+  const { identity } = localService(fileApi);
+  const checked = await Promise.all(local.map(async ({ keep, drop }) => {
+    const [kept, ...ids] = await Promise.all([keep, ...drop].map((p) => identity(p.folder)));
+    return { keep, drop: drop.filter((_, i) => kept && ids[i] === kept) };
+  }));
+  return checked.filter(({ drop }) => drop.length);
 }
 
 // Two projects of the same name show their parent folder too.

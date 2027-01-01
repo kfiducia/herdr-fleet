@@ -26,7 +26,7 @@ const field = () => {
   return { state, on: (event, handler) => { state.on[event] = handler; }, value: () => state.value, focus() {}, set_value() {}, set_selected_range() {}, release() {} };
 };
 
-const goTo = async () => {
+const goTo = async (host = {}) => {
   const ran = [];
   const fields = [];
   const scrolled = [];
@@ -42,6 +42,7 @@ const goTo = async () => {
     props: () => ({ overlay: "go-to" }),
     closeOverlay() {},
     run: (command, args) => { ran.push([command, args ?? null]); },
+    ...host,
   });
   const view = new GoTo();
   const cx = inlineCx();
@@ -131,4 +132,14 @@ test("Go to opens on the key Herdr's own Go to uses on macOS, Windows and Linux"
   assert.equal(ours("fleet/keys.json")[chord(herdr.mac)], "mod.open:fleet-goto");
   assert.equal(ours("fleet/keys.windows.json")[chord(herdr.other)], "mod.open:fleet-goto");
   assert.equal(ours("fleet/keys.linux.json")[chord(herdr.other)], "mod.open:fleet-goto");
+});
+
+test("An agent that asked with herdr-ask waits on you in Go to, and its project comes first", async () => {
+  const labels = { "fleet.ask": "3|1000|decide|Merge it?" };
+  const asked = PLACE.panes.map((p) => ({ address: p.terminal, state: "live", turn: 3, labels: p.terminal === "desk/a5" ? labels : {} }));
+  const { view } = await goTo({ terminals: () => asked });
+  const rows = view.rows();
+  same(rows.filter((row) => row.kind === "project").map((row) => row.name), ["site", "fleet"]);
+  assert.equal(rows.find((row) => row.address === "desk/a5").status, "blocked");
+  assert.equal(rows.find((row) => row.address === "desk/a4").status, "idle");
 });

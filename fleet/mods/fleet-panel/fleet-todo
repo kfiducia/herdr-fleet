@@ -136,6 +136,16 @@ json_ok() {
   else return 0; fi
 }
 
+# One line, tools = { ... }, can't be added to: Codex would refuse the file.
+tools_inline() { awk '/^[[:space:]]*\[/ { exit } /^[[:space:]]*["\047]?tools["\047]?[[:space:]]*=/ { found = 1; exit } END { exit found ? 0 : 1 }' "$1"; }
+
+# The entry counts once the file is read, not only in its text: a second "env" would lose to the first.
+json_has() {
+  if command -v node >/dev/null 2>&1; then node -e 'const [f, k, v] = process.argv.slice(1), s = JSON.parse(require("fs").readFileSync(f, "utf8"))[k]; process.exit((Array.isArray(s) ? s.includes(v) : s?.[v] === "1") ? 0 : 1)' "$1" "$2" "$3" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json, sys; s = json.load(open(sys.argv[1])).get(sys.argv[2]); v = sys.argv[3]; sys.exit(0 if (v in s if isinstance(s, list) else (s or {}).get(v) == "1") else 1)' "$1" "$2" "$3" 2>/dev/null
+  else [ "$(grep -c "\"$2\"[[:space:]]*:" "$1")" -eq 1 ]; fi
+}
+
 toml_ok() {
   command -v python3 >/dev/null 2>&1 || return 0
   python3 - "$1" <<'PY' 2>/dev/null
@@ -179,7 +189,7 @@ edit_json() {
   file=$1; shift
   "$@" > "$file.fleet" || { rm -f "$file.fleet"; return 1; }
   if [ -n "$(tail -c1 "$file")" ]; then printf '%s' "$(cat "$file.fleet")" > "$file.fleet.end" && mv "$file.fleet.end" "$file.fleet"; fi
-  json_ok "$file.fleet" && put "$file" "$file.fleet" || { rm -f "$file.fleet"; return 1; }
+  json_ok "$file.fleet" && { [ -z "${expect:-}" ] || json_has "$file.fleet" "$section" "$expect"; } && put "$file" "$file.fleet" 2>/dev/null || { rm -f "$file.fleet"; return 1; }
 }
 
 note() { missed="${missed:+$missed; }$1"; }
@@ -193,8 +203,10 @@ claude_on() {
   grep -q "\"$claude_key\"" "$claude_settings" && return 0
   entry="\"$claude_key\": \"1\""
   if grep -q '^  "env": ' "$claude_settings"; then made=key; how=json_put; else made=new; how=json_key; fi
+  section=env expect=$claude_key
   if edit_json "$claude_settings" "$how" "$claude_settings" env "{" "}" "$entry"; then echo "claude $made" >> "$tools.new"
   else note "add $claude_key=1 to env in $claude_settings yourself"; fi
+  expect=
 }
 
 pi_todo() {
@@ -218,8 +230,10 @@ pi_on() {
   fi
   grep -q '/examples/extensions/todo\.ts"' "$pi_settings" && return 0
   if grep -q '^  "extensions": ' "$pi_settings"; then made=key; how=json_put; else made=new; how=json_key; fi
+  section=extensions expect=$todo
   if edit_json "$pi_settings" "$how" "$pi_settings" extensions "[" "]" "\"$todo\""; then echo "pi $made $todo" >> "$tools.new"
   else note "add $todo to extensions in $pi_settings yourself"; fi
+  expect=
 }
 
 end_line_of() { [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ] && echo; true; }
@@ -228,7 +242,7 @@ codex_on() {
   [ -f "$codex_config" ] || return 0
   grep -q 'update_plan' "$codex_config" && return 0
   { cat "$codex_config"; end_line_of "$codex_config"; printf '%s\n[tools.update_plan]\nenabled = true\n%s\n' "$codex_open" "$codex_close"; } > "$codex_config.fleet"
-  if toml_ok "$codex_config.fleet" && put "$codex_config" "$codex_config.fleet"; then echo "codex block" >> "$tools.new"
+  if ! tools_inline "$codex_config" && toml_ok "$codex_config.fleet" && put "$codex_config" "$codex_config.fleet" 2>/dev/null; then echo "codex block" >> "$tools.new"
   else rm -f "$codex_config.fleet"; note "add [tools.update_plan] enabled = true to $codex_config yourself"; fi
 }
 
@@ -261,6 +275,7 @@ show() {
   missed=
   : > "$tools.new"
   claude_on; pi_on; codex_on
+  [ -z "$missed" ] || [ -s "$tools.new" ] || { rm -f "$tools.new"; fail "$missed"; }
   mv "$tools.new" "$tools" || fail "fleet could not write $tools"
   [ -z "$missed" ] || fail "$missed"
   echo on

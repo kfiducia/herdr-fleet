@@ -24,7 +24,7 @@ import { Store } from "./store.js";
 import { Kdb, kdbOn, restDue, machinesToAsk, worktreeBase, newId, projectKey as savedKey } from "./kdb.js";
 import { agentSnapshot, agentTargets, observedAgents, targetOf, parseTarget, returnSignature, RETURN_LABEL, AWAY_PIECE, destinationOf, livePlaces } from "./since-left-model.js";
 import { SinceLeft } from "./since-left.js";
-import { REGISTRY, keyOfSpace, keyOfProject, placeKey, samePlace, sameFolders, defaultBranch, closedProjects, shownNames, startingProjects, folderName, addWorktree, worktreesOf, missingFolders, trimmed, sameProjects, mergePlaces, newHere } from "./projects.js";
+import { REGISTRY, keyOfSpace, keyOfProject, placeKey, samePlace, sameFolders, confirmedMerges, defaultBranch, closedProjects, shownNames, startingProjects, folderName, addWorktree, worktreesOf, missingFolders, trimmed, sameProjects, mergePlaces, newHere } from "./projects.js";
 import { sleepingNow, asleepGroups, nameOf, seenNow, conversationOfThread, shownThread, terminalNames, agentKey, SHOWN_LABEL, PROJECT_LABEL, ID_LABEL } from "./roster.js";
 import { pollable, activePlaces } from "./background.js";
 import { listKey, moveTo, plainKey } from "./listkeys.js";
@@ -661,7 +661,7 @@ export default class Spaces extends RetryingView {
 
   async publishRegistry(kdb) {
     const read = await kdb.projects();
-    const merges = sameFolders(read);
+    const merges = await confirmedMerges(sameFolders(read));
     if (merges.length) await kdb.mergeProjects(merges);
     const list = merges.length ? await kdb.projects() : read;
     const folders = list.filter((p) => !p.machine).map((p) => p.folder);
@@ -858,9 +858,9 @@ export default class Spaces extends RetryingView {
       }
       if (own?.error) notify({ title: `${a.name} shares the folder with ${who}`, body: `Its own worktree could not be made: ${own.error}`, level: "warning", timeout: 8000 });
       startIn(place, argv);
-    // allSettled: a failed project write must not close the menu (and cancel the start) before the start is out.
     }).catch(notStarted(a?.name ?? "The terminal"));
     const kept = project && a ? this.db().setProjectAgent(project.id, a.key) : null;
+    // allSettled: a failed project write must not close the menu (and cancel the start) before the start is out.
     this.thenClose(Promise.allSettled([launch, kept]));
   }
 
