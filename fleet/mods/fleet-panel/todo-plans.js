@@ -110,7 +110,9 @@ export function planSql(plan, { now, since = null, q }) {
     `"by"=excluded."by", by_since=excluded.by_since, ${keep("started_at")}, ${keep("done_at")};`,
   ].join(" ");
   const gone = `DELETE FROM todos WHERE "by"=${q(plan.who)} AND substr(id, 1, ${prefix.length})=${q(prefix)} ${ids.length ? ` AND id NOT IN (${ids.map(q).join(", ")})` : ""};`;
-  // A new conversation in the same terminal: the one before it has ended, so its steps go to Earlier.
-  const before = `UPDATE todos SET by_since=${value(now)} WHERE "by"=${q(plan.who)} AND by_since IS ${value(since)} AND substr(id, 1, ${plan.engine.length + 1})=${q(`${plan.engine}:`)} AND substr(id, 1, ${prefix.length})<>${q(prefix)};`;
+  // Another conversation in the same terminal, whichever agent's: the one before it has ended, so its steps go to Earlier.
+  // A step added by hand has no agent's name in its id, and stays.
+  const ownIds = [...new Set(Object.values(ENGINES))].map((name) => `substr(id, 1, ${name.length + 1})=${q(`${name}:`)}`).join(" OR ");
+  const before = `UPDATE todos SET by_since=${value(now)} WHERE "by"=${q(plan.who)} AND by_since IS ${value(since)} AND (${ownIds}) AND substr(id, 1, ${prefix.length})<>${q(prefix)};`;
   return [...(rows.length ? [upsert, before] : []), gone];
 }

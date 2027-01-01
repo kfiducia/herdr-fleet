@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { clone, exec, fileExists, load, temporary } from "./helpers.mjs";
+import { clone, drawingHost, exec, fileExists, KIT_NIGHT, load, temporary } from "./helpers.mjs";
 import { temporaryKdb } from "./mod-fixtures.mjs";
 
 const unix = { skip: process.platform === "win32" && "The plans switch uses POSIX sh" };
@@ -110,4 +110,60 @@ test("Projects that differ by case merge only when the disk says they are one fo
   assert.equal(await confirmed({ "/v/App": "1:5", "/v/app": "1:6" }), 0, "two folders on a case-sensitive volume");
   assert.equal(await confirmed({}), 0, "a volume that is not there");
   assert.equal(await confirmed({ "/v/App": "1:5", "/v/app": "1:5" }, merge("mini")), 0, "another computer's");
+});
+
+const writable = { skip: unix.skip || (process.getuid?.() === 0 && "root writes anything") };
+const CLAUDE = ".claude/settings.json", CODEX = ".codex/config.toml";
+const ready = `{\n  "env": {\n    "${KEY}": "1"\n  }\n}\n`;
+
+test("Plans turn on for an agent already set up when another can't be changed, and off leaves both as they were", unix, async (t) => {
+  const config = "tools = { web_search = true }\n";
+  const s = await switchIn(t, { [CLAUDE]: ready, [CODEX]: config });
+  await refused(s, /update_plan/);
+  assert.equal((await s.run("status")).stdout.trim(), "on");
+  assert.equal((await s.run("uninstall")).stdout.trim(), "off");
+  assert.deepEqual([await s.text(CLAUDE), await s.text(CODEX)], [ready, config]);
+});
+
+test("A setting you turned off yourself is not read as on", unix, async (t) => {
+  for (const [name, text] of [[CLAUDE, ready.replace('"1"', '"0"')], [CODEX, "[tools.update_plan]\nenabled = false\n"], [CODEX, "[tools]\nupdate_plan = false\n"]]) {
+    const s = await switchIn(t, { [name]: text });
+    await refused(s, /yourself/);
+    assert.equal((await s.run("status")).stdout.trim(), "off", text);
+    assert.equal(await s.text(name), text);
+  }
+});
+
+test("Turning plans off says which file it could not change, and trying again finishes", writable, async (t) => {
+  const settings = '{\n  "env": {\n    "A": "1"\n  }\n}\n', config = 'model = "x"\n';
+  const s = await switchIn(t, { [CLAUDE]: settings, [CODEX]: config });
+  assert.equal((await s.run("install")).stdout.trim(), "on");
+  await Promise.all([CLAUDE, CODEX].map((name) => chmod(join(s.HOME, name), 0o444)));
+  const r = await s.run("uninstall");
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /settings\.json.*config\.toml/);
+  assert.equal((await s.run("status")).stdout.trim(), "on");
+  await Promise.all([CLAUDE, CODEX].map((name) => chmod(join(s.HOME, name), 0o644)));
+  assert.equal((await s.run("uninstall")).stdout.trim(), "off");
+  assert.deepEqual([await s.text(CLAUDE), await s.text(CODEX)], [settings, config]);
+  assert.equal(await fileExists(join(s.HOME, `${CLAUDE}.fleet-was`)), false);
+});
+
+test("Tasks shows the plan of the conversation a terminal is in: after going back to one, and after changing agents", async (t) => {
+  const { db } = await temporaryKdb(t);
+  const since = Date.now() - 60_000;
+  const record = (session, engine, kind, body) => `\x1e${["t1", engine, "", "/w", session, kind].join("\x1f")}\n${body}`;
+  const claude = (session, subject) => record(session, "claude", "tasks", `\x1d1.json\n${JSON.stringify({ id: "1", subject, status: "pending" })}\n`);
+  const codex = record("cx", "codex", "codex", JSON.stringify({ type: "event_msg", payload: { type: "plan_update", plan: [{ step: "codex step", status: "pending" }] } }));
+  const now = { agent: "claude", stdout: "" };
+  const terminals = () => [{ address: "t1", agent: now.agent, pid: 1, cwd: "/w", state: "live", created_ms: since }];
+  const { Tasks } = await load("fleet-panel/tasks.js", ["Tasks"], { ...drawingHost(), theme: () => KIT_NIGHT, spaces: () => [], home: () => "/h", appHome: () => "/app", terminals, exec: async () => ({ code: 0, stdout: now.stdout, stderr: "" }) });
+  const { currentSteps } = await load("fleet-panel/todo-sql.js", ["currentSteps"], {});
+  const view = Object.assign(Object.create(Tasks.prototype), { agentsOn: { "": true }, shapes: {}, dbOn: async () => ({ sql: (text) => db.run(text) }) });
+  await db.run(`INSERT INTO todos(id,project,folder,text,created,"by",by_since) VALUES('own','','/w','By hand',1,'t1',${since});`);
+  for (const [agent, stdout, text] of [["claude", claude("a", "first"), "first"], ["claude", claude("b", "second"), "second"], ["claude", claude("a", "first"), "first"], ["codex", codex, "codex step"], ["claude", claude("a", "first"), "first"]]) {
+    Object.assign(now, { agent, stdout });
+    await view.readAgentPlans("");
+    assert.deepEqual(clone((await db.read(currentSteps(null, terminals()))).map((r) => r.text)).sort(), ["By hand", text].sort());
+  }
 });

@@ -215,7 +215,8 @@ export class Tasks {
     if (r.code !== 0) return;
     const since = new Map(live.map((a) => [a.who, a.since]));
     const now = Date.now();
-    const changed = readPlans(r.stdout).map((plan) => ({ plan, key: `${machine}|${plan.who}|${planPrefix(plan)}`, shape: planShape(plan) }))
+    // One shape for each terminal: going back to an earlier conversation writes its plan again, changed or not.
+    const changed = readPlans(r.stdout).map((plan) => ({ plan, key: `${machine}|${plan.who}`, shape: `${planPrefix(plan)}${planShape(plan)}` }))
       .filter(({ key, shape }) => this.shapes[key] !== shape);
     if (!changed.length) return;
     try {

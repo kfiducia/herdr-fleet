@@ -44,5 +44,8 @@ BROWSERS.forEach((name) => writeFileSync(join(shut, name), "#!/bin/sh\n", { mode
 const env = { ...process.env, NO_COLOR: "1", PATH: [shut, process.env.PATH].join(delimiter) };
 const asked = JSON.parse(process.argv.at(-1)).filter(({ browses }) => !(browses && windows));
 const answers = await Promise.all(asked.map(async (plan) => [plan.key, await ask(plan, { cwd: shut, env })]));
-rmSync(shut, { recursive: true, force: true });
-process.stdout.write(JSON.stringify(Object.fromEntries(answers)), () => process.exit());
+// The answers first: Windows keeps the folder while a program that started in it is still closing.
+process.stdout.write(JSON.stringify(Object.fromEntries(answers)), () => {
+  try { rmSync(shut, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  process.exit();
+});
