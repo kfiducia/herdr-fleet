@@ -82,15 +82,18 @@ spelled() {
   printf '%s' "${seen:-$1}"
 }
 
+kept() { note "a write to $1 stopped partway: your original is $1.fleet-was; move it back, then try again"; }
+same() { [ "$(cat "$1"; echo .)" = "$(cat "$2"; echo .)" ]; }
 # A write that stops partway (a full disk) puts back what was there; the copy stays only if that fails too.
 put() {
   [ -f "$2" ] || return 1
+  if [ -e "$1.fleet-was" ]; then rm -f "$2"; kept "$1"; return 1; fi
   if [ -e "$1" ]; then
     if [ ! -w "$1" ] || ! (umask 077; cat "$1" > "$1.fleet-was"); then rm -f "$2" "$1.fleet-was"; return 1; fi
   fi
   cat "$2" > "$1"; wrote=$?
   rm -f "$2"
-  if [ "$wrote" -eq 0 ] || { [ -f "$1.fleet-was" ] && cat "$1.fleet-was" > "$1"; }; then rm -f "$1.fleet-was"; fi
+  if [ "$wrote" -eq 0 ] || { [ -f "$1.fleet-was" ] && cat "$1.fleet-was" > "$1"; }; then rm -f "$1.fleet-was"; else kept "$1"; fi
   return $wrote
 }
 has_block() { [ -f "$1" ] && awk -v m="$mark" 'open && $0 == "# /" m { found = 1; exit } $0 == "# " m { if ((getline n) > 0 && n == "## To-do in fleet") open = 1 } END { exit found ? 0 : 1 }' "$1"; }
@@ -151,8 +154,8 @@ tools_inline() { awk '/^[[:space:]]*\[/ { exit } /^[[:space:]]*["\047]?tools["\0
 
 # The entry counts once the file is read, not only in its text: a second "env" would lose to the first.
 json_has() {
-  if command -v node >/dev/null 2>&1; then node -e 'const [f, k, v] = process.argv.slice(1), s = JSON.parse(require("fs").readFileSync(f, "utf8"))[k]; process.exit((Array.isArray(s) ? s.includes(v) : s?.[v] === "1") ? 0 : 1)' "$1" "$2" "$3" 2>/dev/null
-  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json, sys; s = json.load(open(sys.argv[1])).get(sys.argv[2]); v = sys.argv[3]; sys.exit(0 if (v in s if isinstance(s, list) else (s or {}).get(v) == "1") else 1)' "$1" "$2" "$3" 2>/dev/null
+  if command -v node >/dev/null 2>&1; then node -e 'const [f, k, v] = process.argv.slice(1), s = JSON.parse(require("fs").readFileSync(f, "utf8"))[k]; process.exit((Array.isArray(s) ? s.includes(v) : ["1", "true"].includes(s?.[v])) ? 0 : 1)' "$1" "$2" "$3" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json, sys; s = json.load(open(sys.argv[1])).get(sys.argv[2]); v = sys.argv[3]; sys.exit(0 if (v in s if isinstance(s, list) else (s or {}).get(v) in ("1", "true")) else 1)' "$1" "$2" "$3" 2>/dev/null
   else [ "$(grep -c "\"$2\"[[:space:]]*:" "$1")" -eq 1 ]; fi
 }
 
@@ -199,6 +202,8 @@ edit_json() {
   file=$1; shift
   "$@" > "$file.fleet" || { rm -f "$file.fleet"; return 1; }
   if [ -n "$(tail -c1 "$file")" ]; then printf '%s' "$(cat "$file.fleet")" > "$file.fleet.end" && mv "$file.fleet.end" "$file.fleet"; fi
+  # Nothing of Fleet's left in it: done, even in a file that can't be written or read as JSON.
+  if [ -z "${expect:-}" ] && same "$file" "$file.fleet"; then rm -f "$file.fleet"; return 0; fi
   json_ok "$file.fleet" && { [ -z "${expect:-}" ] || json_has "$file.fleet" "$section" "$expect"; } && put "$file" "$file.fleet" 2>/dev/null || { rm -f "$file.fleet"; return 1; }
 }
 
@@ -251,7 +256,7 @@ pi_on() {
 
 end_line_of() { [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ] && echo; true; }
 
-plan_refused() { awk '/^[[:space:]]*\[/ { own = /^[[:space:]]*\[tools\.update_plan\]/ } (own && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false/) || /^[^#]*update_plan.*=[[:space:]]*false/ { found = 1; exit } END { exit found ? 0 : 1 }' "$1"; }
+plan_refused() { awk '/^[[:space:]]*\[/ { own = /^[[:space:]]*\[tools\.update_plan\]/ } (own && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false/) || /^[^#]*update_plan[^,]*=[[:space:]]*false/ { found = 1; exit } END { exit found ? 0 : 1 }' "$1"; }
 
 codex_on() {
   [ -f "$codex_config" ] || return 0
@@ -268,11 +273,13 @@ codex_off() {
   [ -f "$codex_config" ] || return 0
   awk -v open="$codex_open" -v shut="$codex_close" '
     { line[NR] = $0 }
-    END { for (i = 1; i <= NR; i++) { if (line[i] == open && line[i + 1] == "[tools.update_plan]" && line[i + 2] == "enabled = true" && line[i + 3] == shut) { i += 3; continue } print line[i] } }' "$codex_config" > "$codex_config.fleet" && put "$codex_config" "$codex_config.fleet" 2>/dev/null
+    END { for (i = 1; i <= NR; i++) { if (line[i] == open && line[i + 1] == "[tools.update_plan]" && line[i + 2] == "enabled = true" && line[i + 3] == shut) { i += 3; continue } print line[i] } }' "$codex_config" > "$codex_config.fleet" || return 1
+  if same "$codex_config" "$codex_config.fleet"; then rm -f "$codex_config.fleet"; return 0; fi
+  put "$codex_config" "$codex_config.fleet" 2>/dev/null
 }
 
 # What could not be undone stays on record, so turning it off again tries again.
-left() { printf '%s\n' "$agent $made${path:+ $path}" >> "$tools.left"; note "fleet could not write $1"; }
+left() { printf '%s\n' "$agent $made${path:+ $path}" >> "$tools.left"; note "fleet could not take its change out of $1: take it out yourself, then turn this off again"; }
 
 tools_off() {
   [ -f "$tools" ] || return 0

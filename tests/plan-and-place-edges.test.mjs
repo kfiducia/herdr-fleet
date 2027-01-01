@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clone, drawingHost, exec, fileExists, KIT_NIGHT, load, temporary } from "./helpers.mjs";
 import { temporaryKdb } from "./mod-fixtures.mjs";
@@ -18,7 +18,7 @@ const switchIn = async (t, files) => {
   }
   const app = join(HOME, "app");
   await mkdir(app);
-  const run = (verb) => exec("sh", [script, verb], { cwd: HOME, env: { ...process.env, HOME, HERDR_APP_HOME: app } });
+  const run = (verb, env = {}) => exec("sh", [script, verb], { cwd: HOME, env: { ...process.env, HOME, HERDR_APP_HOME: app, ...env } });
   return { HOME, run, text: (name) => readFile(join(HOME, name), "utf8") };
 };
 
@@ -114,6 +114,16 @@ test("Projects that differ by case merge only when the disk says they are one fo
 
 const writable = { skip: unix.skip || (process.getuid?.() === 0 && "root writes anything") };
 const CLAUDE = ".claude/settings.json", CODEX = ".codex/config.toml";
+const setMode = (s, mode) => Promise.all([CLAUDE, CODEX].map((name) => chmod(join(s.HOME, name), mode)));
+const turnedOn = async (t, settings, config) => {
+  const s = await switchIn(t, { [CLAUDE]: settings, [CODEX]: config });
+  assert.equal((await s.run("install")).stdout.trim(), "on");
+  return s;
+};
+const offReadOnly = async (s) => {
+  await setMode(s, 0o444);
+  return s.run("uninstall");
+};
 const ready = `{\n  "env": {\n    "${KEY}": "1"\n  }\n}\n`;
 
 test("Plans turn on for an agent already set up when another can't be changed, and off leaves both as they were", unix, async (t) => {
@@ -136,14 +146,12 @@ test("A setting you turned off yourself is not read as on", unix, async (t) => {
 
 test("Turning plans off says which file it could not change, and trying again finishes", writable, async (t) => {
   const settings = '{\n  "env": {\n    "A": "1"\n  }\n}\n', config = 'model = "x"\n';
-  const s = await switchIn(t, { [CLAUDE]: settings, [CODEX]: config });
-  assert.equal((await s.run("install")).stdout.trim(), "on");
-  await Promise.all([CLAUDE, CODEX].map((name) => chmod(join(s.HOME, name), 0o444)));
-  const r = await s.run("uninstall");
+  const s = await turnedOn(t, settings, config);
+  const r = await offReadOnly(s);
   assert.notEqual(r.code, 0);
   assert.match(r.stderr, /settings\.json.*config\.toml/);
   assert.equal((await s.run("status")).stdout.trim(), "on");
-  await Promise.all([CLAUDE, CODEX].map((name) => chmod(join(s.HOME, name), 0o644)));
+  await setMode(s, 0o644);
   assert.equal((await s.run("uninstall")).stdout.trim(), "off");
   assert.deepEqual([await s.text(CLAUDE), await s.text(CODEX)], [settings, config]);
   assert.equal(await fileExists(join(s.HOME, `${CLAUDE}.fleet-was`)), false);
@@ -166,4 +174,40 @@ test("Tasks shows the plan of the conversation a terminal is in: after going bac
     await view.readAgentPlans("");
     assert.deepEqual(clone((await db.read(currentSteps(null, terminals()))).map((r) => r.text)).sort(), ["By hand", text].sort());
   }
+});
+
+test("Turning plans off finishes when Fleet's entries are already gone, even from files it can't write or read", writable, async (t) => {
+  const commented = '{\n  // mine\n  "env": {\n    "A": "1"\n  }\n}\n', settings = commented.replace("  // mine\n", ""), config = 'model = "x"\n';
+  for (const left of [settings, commented]) {
+    const s = await turnedOn(t, settings, config);
+    await Promise.all([writeFile(join(s.HOME, CLAUDE), left), writeFile(join(s.HOME, CODEX), config)]);
+    const r = await offReadOnly(s);
+    assert.equal(r.stdout.trim(), "off", r.stderr);
+    assert.deepEqual([await s.text(CLAUDE), await s.text(CODEX)], [left, config]);
+  }
+});
+
+test("An update_plan that is on beside a tool that is off is on", unix, async (t) => {
+  const s = await switchIn(t, { [CODEX]: "tools = { update_plan = true, web_search = false }\n" });
+  assert.equal((await s.run("install")).stdout.trim(), "on");
+});
+
+// A cat that stops after one line when it reads a file whose name matches, as a full disk would.
+const shortCat = async (t, pattern) => {
+  const bin = await temporary(t);
+  await writeFile(join(bin, "cat"), `#!/bin/sh\ncase "$1" in ${pattern}) head -n 1 "$1"; exit 1 ;; esac\nexec /bin/cat "$@"\n`, { mode: 0o755 });
+  return { PATH: [bin, process.env.PATH].join(delimiter) };
+};
+
+test("A settings write that stops partway puts the original back; when that fails too, the kept original is named and never written over", unix, async (t) => {
+  const config = 'model = "x"\nother = "y"\n', copy = `${CODEX}.fleet-was`;
+  const s = await switchIn(t, { [CODEX]: config });
+  assert.notEqual((await s.run("install", await shortCat(t, "*.fleet"))).code, 0);
+  assert.equal(await s.text(CODEX), config);
+  assert.equal(await fileExists(join(s.HOME, copy)), false);
+
+  assert.match((await s.run("install", await shortCat(t, "*.fleet|*.fleet-was"))).stderr, /config\.toml\.fleet-was/);
+  assert.equal(await s.text(copy), config);
+  await refused(s, /config\.toml\.fleet-was/);
+  assert.equal(await s.text(copy), config, "a retry leaves the kept original alone");
 });
