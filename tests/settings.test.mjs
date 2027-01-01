@@ -100,8 +100,8 @@ test("A chord reads as glyphs on macOS and as names elsewhere", async () => {
 // ones macOS keeps for itself: Fleet's keys never give either another
 // meaning. Where Fleet takes one of Herdr's, it is the same command done
 // the strip's way (a split, going to or swapping a pane, close, zoom as the
-// width, a space that is there, the sidebar hidden to its rail), or Find in the conversation, which falls
-// back to the terminal's own. Everything else is a chord of Fleet's own.
+// width, a space that is there, the sidebar hidden to its rail), Find in the conversation, which falls
+// back to the terminal's own, or Go to, which lists agents by their sidebar names. Everything else is a chord of Fleet's own.
 const SAME_AS_HERDR = {
   "pane.split": /^fleet-strip\.new-(right|down)$/,
   // On the strip a column is what a tab is elsewhere: ⌘W closes the column, ⇧⌘W the strip's whole tab, and both ask first.
@@ -118,6 +118,7 @@ const SAME_AS_HERDR = {
   "app.help": /^mod\.open:fleet-help$/,
   "terminal.search": /^fleet-strip\.find$/,
   "layout.toggle": /^fleet-spaces\.sidebar$/,
+  "mod.open": /^mod\.open:fleet-goto$/,
 };
 const MACOS = ["cmd-alt-d", "cmd-alt-h", "cmd-h", "cmd-m", "cmd-q", "cmd-tab", "cmd-space", "cmd-alt-escape", "cmd-shift-3", "cmd-shift-4", "cmd-shift-5", "ctrl-up", "ctrl-down", "ctrl-left", "ctrl-right", "cmd-`"];
 

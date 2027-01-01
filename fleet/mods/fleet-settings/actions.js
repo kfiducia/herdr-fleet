@@ -68,7 +68,7 @@ export const GROUPS = [
 ];
 
 // Herdr's own commands, on Herdr's keys; the Keys page leaves them out.
-export const HERDRS = /^(fleet-strip\.(new-right|new-down|close|close-tab|go-(left|right|up|down)|move-(left|right|up|down)|width|find)|fleet-spaces\.(space-\d|sidebar|new-here)|fleet-tabs\.tab-\d|mod\.open:fleet-help|terminal\.search)$/;
+export const HERDRS = /^(fleet-strip\.(new-right|new-down|close|close-tab|go-(left|right|up|down)|move-(left|right|up|down)|width|find)|fleet-spaces\.(space-\d|sidebar|new-here)|fleet-tabs\.tab-\d|mod\.open:fleet-(help|goto)|terminal\.search)$/;
 
 export const ofRow = (row, action) => (row.family ? new RegExp(`^${row.family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[1-9]$`).test(action) : action === row.action);
 

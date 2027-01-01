@@ -28,6 +28,29 @@ in version.json, which the stable updater offers. Versions follow
 [Keep a Changelog](https://keepachangelog.com). `npm run check:version` checks
 the branch's rules.
 
+## [Unreleased]
+
+Brings in Kanso 4.3.0 to 4.5.1. Kanso 4.5.2 is left out: its new Sleep keeps a Claude Code session running when a status line shows under the prompt, and Fleet's Sleep ends it.
+
+### Added
+
+- Go to (Cmd+P, or Ctrl+Shift+K on Windows and Linux) lists each agent and terminal by the name the sidebar shows, under its project, instead of one row per tab named by the tab's number. Typing that name finds it, and Enter goes to its pane. Enter or a click on a project goes to that project.
+- Limits, a new panel: how much of your plans you have used and how long until each limit resets, the 5-hour one, the weekly ones and the credits you have left, for Claude Code, Codex, Grok, Copilot, Antigravity, Amp, Kiro and oh-my-pi. It asks each agent's own program, on the computer of the project you are in and on this one, so fleet reads no password or sign-in of yours and the other computer needs no update.
+- Snippets, a new panel by Leangseu Kim: keep the commands and agent prompts you use often. Run sends a command to the focused terminal or opens it in a new tab, and starts a prompt with the agent and the folder you chose. Copy, edit or delete them, with Undo.
+- Rest the pointer on a session in the sidebar to read where it stands, when its agent leaves a recap. Where each session stands in fleet settings turns it off.
+
+### Changed
+
+- Tasks shows the plan each agent keeps for itself, with each step's state, on this computer and on another computer: Claude Code's task list, Codex's plan and the list of Pi's todo extension. Show agents' plans, in Tasks or in settings, turns on each one's own plan tool in its settings, for agents started after; turning it off removes exactly what it added. fleet no longer adds a to-do rule to your agents' instructions or sends a message to running agents, and removes, once, the rule it added before; if that rule was on, agents' plans are turned on in its place.
+- A long tooltip breaks between words over several lines instead of running off the window.
+
+### Fixed
+
+- Picking a conversation from a project's Resume opens its tab even when the computer takes a moment to answer: the menu stays until it opens. Before, the menu could close first and nothing opened.
+- Tasks opens in a project with many saved steps instead of failing with "This view could not be re-rendered". Long lists of plans and steps show a page at a time, and an earlier plan's steps are read when you open it.
+- The tab bar no longer fails to draw now and then on a busy computer: it reads your keyboard shortcuts once instead of once for each icon and tab.
+- An agent's to-do steps no longer add its folder to your projects: the steps show in Tasks for that folder's space without a project. On macOS and Windows, a folder written in another case, accented letters included, is the same project (on macOS also in either Unicode form), and projects that were one folder in two cases become one, keeping their steps, pull requests, agent, panel settings and arrangements. Undo after Clear in Tasks keeps where each step was made.
+
 ## [5.1.0] - 2026-12-29
 
 ### Added

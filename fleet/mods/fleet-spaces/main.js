@@ -1,4 +1,4 @@
-import { localService, serviceOn, localName, homeOn, REMOTE_TIMEOUT } from "./platform-host.js";
+import { localService, serviceOn, localName, homeOn, platformKnown, REMOTE_TIMEOUT } from "./platform-host.js";
 import { copiesToViewer, viewerFor } from "./platform-viewer.js";
 import { signInTab, removeKeyTab, fleetKeyed, routeOf } from "./sign-in.js";
 import { preferHome } from "./lan-route.js";
@@ -21,10 +21,10 @@ import { Panel, sameSeen } from "./panel.js";
 import { glowState } from "./glow-state.js";
 import { cacheCheck, cacheDue, cacheWarning, CACHE_TOLD } from "./cache-expiry.js";
 import { Store } from "./store.js";
-import { Kdb, kdbOn, restDue, machinesToAsk, worktreeBase, newId } from "./kdb.js";
+import { Kdb, kdbOn, restDue, machinesToAsk, worktreeBase, newId, projectKey as savedKey } from "./kdb.js";
 import { agentSnapshot, agentTargets, observedAgents, targetOf, parseTarget, returnSignature, RETURN_LABEL, AWAY_PIECE, destinationOf, livePlaces } from "./since-left-model.js";
 import { SinceLeft } from "./since-left.js";
-import { REGISTRY, keyOfSpace, keyOfProject, placeKey, defaultBranch, closedProjects, shownNames, startingProjects, folderName, addWorktree, worktreesOf, missingFolders, trimmed, sameProjects, mergePlaces, newHere } from "./projects.js";
+import { REGISTRY, keyOfSpace, keyOfProject, placeKey, samePlace, sameFolders, defaultBranch, closedProjects, shownNames, startingProjects, folderName, addWorktree, worktreesOf, missingFolders, trimmed, sameProjects, mergePlaces, newHere } from "./projects.js";
 import { sleepingNow, asleepGroups, nameOf, seenNow, conversationOfThread, shownThread, terminalNames, agentKey, SHOWN_LABEL, PROJECT_LABEL, ID_LABEL } from "./roster.js";
 import { pollable, activePlaces } from "./background.js";
 import { listKey, moveTo, plainKey } from "./listkeys.js";
@@ -87,6 +87,7 @@ import { readSync, saveSync } from "./sync-row.js";
 import { createCaffeine, setupArgv, CALL_MS, EVERY_MS, LOW } from "./caffeine-model.js";
 import { ASK_KINDS, ASK_LABEL, ASKS_ALERTED, activeAsk, askKey, newAsks, withAlerted, withAsks } from "./ask.js";
 import { IDLE_ARGS, IDLE_COMMAND, IDLE_EVERY_MS, awaitsInput, idleMs, isRead, readStep, sameLook, withInput, withoutInput } from "./ask-read.js";
+import { recapOf, terminalOf } from "./recap.js";
 import { NEEDS_YOU, EMPTY_NOTICE_MS, waitingSignature, sleepingSignature, sameQueue, waitingQueue, nextWaiting, queueState } from "./needs-you.js";
 import { queueControl, queueList, queueInline } from "./needs-you-view.js";
 import { Resume } from "./resume-view.js";
@@ -173,7 +174,7 @@ const initialOf = (name) => (name?.[0] ?? "?").toUpperCase();
 // A computer's phase as its row's state: loading is on, and breathes while it turns on.
 const COMPUTER_STATE = { connected: "on", loading: "on", off: "off", unavailable: "unreachable", login: "login" };
 // A project's key: its machine and folder.
-export const projectKey = (w) => `${w?.machine ?? ""}:${w?.folder || home()}`;
+export const projectKey = (w) => savedKey(w, home());
 const arrange = (props) => openOverlay({ mod: "fleet-sleep", kind: "dialog", width: DIALOG.wide, props });
 // A folder as ~/ when it is under home.
 const tilde = (path) => { const base = trimmed(home()); return base && paths.within(path, base) ? `~/${paths.relative(base, path)}` : path; };
@@ -209,9 +210,7 @@ const label = (address, key, value) => hc(["label", address, `${key}=${value ?? 
 
 // The projects, as every view of the sidebar draws them (the database read last, which local folders are gone).
 const registry = () => { const rows = shared(REGISTRY); return Array.isArray(rows) ? rows : []; };
-// A sleep's key as a project's (a trailing / never makes two of one place).
-const sameKey = (key) => { const i = String(key).indexOf(":"); return `${key.slice(0, i)}:${trimmed(key.slice(i + 1))}`; };
-const projectAt = (key) => registry().find((p) => keyOfProject(p) === sameKey(key)) ?? null;
+const projectAt = (key) => registry().find((p) => samePlace(keyOfProject(p), key)) ?? null;
 const ROW_SHARED = [REGISTRY, NEEDS_YOU, RUN_FAILURES, "strip.state", SLEEP_PENDING, SLEEP_WAKING, SLEEP_FAILED, FORGET_HELD, KNOWN_AGENTS, "space.colors"];
 const checksOn = () => runs("agents.checks", pieces(shared));
 const rowInputs = () => ({ spaces: spaces(), panes: panes(), terminals: terminals(), agents: withLimits(withNeeds(withAsks(agents(), terminals()), terminals(), checksOn()), terminals()), machines: machines(), focused: focused(), front: window()?.active === true, keys: keys(),
@@ -233,7 +232,7 @@ export const openWidth = (laidOut, remembered) => (typeof laidOut === "number" &
 const spaceAt = (id) => spaces().findIndex((s) => s.id === id);
 // Where a new agent of a project goes. Plain data, so a menu can be given it.
 const placeOfSpace = (w) => {
-  const project = registry().find((p) => keyOfProject(p) === keyOfSpace(w, home())) ?? null;
+  const project = registry().find((p) => samePlace(keyOfProject(p), keyOfSpace(w, home()))) ?? null;
   return { space: w.id, folder: w.folder || (w.machine ? null : home()), machine: w.machine ?? "", project: project?.id ?? null, name: w.name };
 };
 const placeOfKey = (key, project = projectAt(key)) => {
@@ -253,6 +252,7 @@ function startIn(place, argv = null) {
     run("space.new", { ...at, ...named, machine: place.machine ?? "", ...agent });
   }
 }
+const notStarted = (name) => (e) => notify({ title: `${name} did not start`, body: String(e?.message ?? e), level: "error" });
 // In another folder of the project (a worktree): a closed project gets its space at its own folder first.
 function openAt(place, folder, argv = null, name = null) {
   if (place.space) run("space.select", { id: place.space });
@@ -652,10 +652,18 @@ export default class Spaces extends RetryingView {
       this.projectsIn = true;
     }
     await this.publishRegistry(kdb);
+    const known = machines().flatMap((m) => (m.name && platformKnown(m.name) ? [`${m.name}:${platformKnown(m.name)}`] : [])).join(",");
+    if (known !== (this.keysFoldedFor ?? "")) {
+      await kdb.foldKeys();
+      this.keysFoldedFor = known;
+    }
   }
 
   async publishRegistry(kdb) {
-    const list = await kdb.projects();
+    const read = await kdb.projects();
+    const merges = sameFolders(read);
+    if (merges.length) await kdb.mergeProjects(merges);
+    const list = merges.length ? await kdb.projects() : read;
     const folders = list.filter((p) => !p.machine).map((p) => p.folder);
     const signature = JSON.stringify([list, folders]), now = Date.now();
     if (signature !== this.folderSignature || now - this.foldersAt >= 300000) {
@@ -699,7 +707,7 @@ export default class Spaces extends RetryingView {
       try {
         const { row, existed } = await this.db().addProject({ name: name || folderName(folder), folder, machine: "" });
         await this.publishRegistry(this.db());
-        const open = spaces().find((w) => keyOfSpace(w, home()) === keyOfProject(row));
+        const open = spaces().find((w) => samePlace(keyOfSpace(w, home()), keyOfProject(row)));
         if (existed) notify({ title: `${row.name} is already one of your projects`, level: "info", timeout: 4000 });
         closeOverlay(props().overlay);
         // Then which agent: the ones you have installed, none chosen for you.
@@ -792,7 +800,7 @@ export default class Spaces extends RetryingView {
 
   agentLines(place, { start, agents = null, pending = false, failure = null, repo, trees, item, room = Infinity }) {
     const name = place.tree?.branch ?? place.name ?? "this project";
-    const head = [{ heading: place.machine ? `${place.machine} \u00b7 ${name}` : name, mark: (this.checking && this.known) || this.starting ? "working" : null },
+    const head = [{ heading: place.machine ? `${place.machine} \u00b7 ${name}` : name, mark: this.starting || (this.checking && this.known) ? "working" : null },
       item("Terminal", () => this.pickAgent(place, null), { icon: "terminal", hint: chordOf("tab.new") || null, keep: true }), { separator: true }];
     const rows = agents ? agents(item) : [];
     const failed = failure ? [failure()] : [];
@@ -826,13 +834,18 @@ export default class Spaces extends RetryingView {
     return providerLimits(withLimits(agents(), terminals()), Date.now());
   }
 
-  pickAgent(place, a) {
-    if (this.starting) return;
+  claimStart() {
+    const free = !this.starting;
     this.starting = true;
+    return free;
+  }
+
+  pickAgent(place, a) {
+    if (!this.claimStart()) return;
     const project = registry().find((p) => p.id === place.project) ?? null;
     // The menu closes only once the start is sent: closing a popup cancels its unfinished calls, so an agent
     // whose start first asks another computer something (is its folder a repo?) would otherwise never start.
-    const started = viewerFor(place.machine).then(async (viewed) => {
+    const launch = viewerFor(place.machine).then(async (viewed) => {
       const argv = viewed(a?.run ?? null);
       if (place.tree) { openAt(place, place.tree.folder, argv, place.tree.branch); return; }
       const own = place.folder && a ? await ownTree(place, a).catch(() => null) : null;
@@ -845,9 +858,10 @@ export default class Spaces extends RetryingView {
       }
       if (own?.error) notify({ title: `${a.name} shares the folder with ${who}`, body: `Its own worktree could not be made: ${own.error}`, level: "warning", timeout: 8000 });
       startIn(place, argv);
-    }).catch((e) => notify({ title: `Could not start ${a?.name ?? "a terminal"}`, body: String(e?.message ?? e), level: "warning", timeout: 8000 }));
     // allSettled: a failed project write must not close the menu (and cancel the start) before the start is out.
-    this.thenClose(Promise.allSettled([started, project && a ? this.db().setProjectAgent(project.id, a.key) : null]));
+    }).catch(notStarted(a?.name ?? "The terminal"));
+    const kept = project && a ? this.db().setProjectAgent(project.id, a.key) : null;
+    this.thenClose(Promise.allSettled([launch, kept]));
   }
 
   // The toolbar's +, one menu in every view: the open project's agents and Terminal, then a new project, then Arrange. With no project open it asks which.
@@ -1085,7 +1099,7 @@ export default class Spaces extends RetryingView {
   needsList(t, queue, now) {
     return queueList(t, queue, (row) => {
       const go = (cx) => this.jumpNeeds(row, cx);
-      return { go, selected: this.navMark(`agent:${row.address}`, go) };
+      return { go, selected: this.navMark(`agent:${row.address}`, go), recap: this.recapFor(row) };
     }, (row) => duration(Math.max(0, now - row.at)), this.needsScroll, this.computerActs());
   }
 
@@ -1108,7 +1122,7 @@ export default class Spaces extends RetryingView {
   }
 
   openFind() {
-    if (shared("sidebar.collapsed") === true) { run("mod.open", { name: "picker" }); return; }
+    if (shared("sidebar.collapsed") === true) { run("mod.open", { name: "fleet-goto" }); return; }
     this.finding = true;
     this.find.focus();
     this.paint();
@@ -2280,7 +2294,7 @@ export default class Spaces extends RetryingView {
     const row = this.navRow(a, this.rowFor(a));
     const look = asleepLook({ reachable: reachesRow(a), failed: Boolean(row.failure), armed: Boolean(row.armed) });
     const [, line] = asleep({
-      names: [agentLabel(a)], open: true, selected: row.kbd ? 0 : -1, hover: row.hovered ? 0 : -1,
+      names: [agentLabel(a)], recaps: [this.recapFor(a)], open: true, selected: row.kbd ? 0 : -1, hover: row.hovered ? 0 : -1,
       wake: look.wake, failure: look.failure, armed: look.armed,
     });
     const menu = (cx) => { cx.stop_propagation(); row.menu(cx); };
@@ -2328,7 +2342,7 @@ export default class Spaces extends RetryingView {
   // One activation for the keyboard and the mouse: the act, then the popup closes unless `keep`.
   menuLine(text, act, { keep = false, ...look } = {}) {
     const at = this.menuActs.length;
-    const go = (cx) => { act(cx); if (!keep) closeOverlay(props().overlay); };
+    const go = (cx) => { if (this.starting) return; act(cx); if (!keep) closeOverlay(props().overlay); };
     this.menuActs = [...this.menuActs, go];
     return { ...look, label: text, selected: at === this.menuAt, onClick: (cx) => { go(cx); this.redraw(cx); } };
   }
@@ -2418,7 +2432,7 @@ export default class Spaces extends RetryingView {
     const key = placeKey(place.machine, place.folder || home());
     this.db().schedules().then(async (rows) => {
       const outcomes = await runOutcomes(this.db());
-      this.schedules = rows.map(scheduleOf).filter((s) => s.project === key).map((s) => ({ ...s, ...outcomeIn(outcomes, s.id) }));
+      this.schedules = rows.map(scheduleOf).filter((s) => samePlace(s.project, key)).map((s) => ({ ...s, ...outcomeIn(outcomes, s.id) }));
       this.redraw(cx);
     }).catch(() => {});
   }
@@ -2462,7 +2476,7 @@ export default class Spaces extends RetryingView {
 
   runFailureRow(key, id, c) {
     const failed = Array.isArray(shared(RUN_FAILURES)) ? shared(RUN_FAILURES) : [];
-    const list = failed.filter((r) => r.s?.project === key && r.failed.at > (this.retried?.[r.s.id] ?? 0));
+    const list = failed.filter((r) => r.s && samePlace(r.s.project, key) && r.failed.at > (this.retried?.[r.s.id] ?? 0));
     if (!list.length) return [];
     const text = list.length === 1 ? "A scheduled run did not start" : `${list.length} scheduled runs did not start`;
     return [item(failureLine({ text, fix: "Retry", detail: list.at(-1).failed.why ?? "" })(`run-failed-${id}`, c, { onClick: (cx) => { list.forEach((r) => this.retryRun(r.s)); this.redraw(cx); } }), H.line)];
@@ -2570,7 +2584,7 @@ export default class Spaces extends RetryingView {
   agentsFailure(place) {
     const agent = this.explainer();
     const at = this.menuActs.length;
-    this.menuActs = [...this.menuActs, (cx) => { this.askAgents(place, cx); this.redraw(cx); }, ...(agent ? [() => { this.explainAgents(place, agent); closeOverlay(props().overlay); }] : [])];
+    this.menuActs = [...this.menuActs, (cx) => { this.askAgents(place, cx); this.redraw(cx); }, ...(agent ? [() => { if (this.starting) return; this.explainAgents(place, agent); closeOverlay(props().overlay); }] : [])];
     const lit = this.menuAt === at ? "fix" : this.menuAt === at + 1 ? "agent" : null;
     return { failure: { text: `Can't list agents on ${place.machine || "this computer"}`, source: this.agentsFailed, fix: "Refresh", onClick: this.menuActs[at],
       agent: agent?.name ?? "", onExplain: agent ? this.menuActs[at + 1] : null, lit } };
@@ -2603,9 +2617,7 @@ export default class Spaces extends RetryingView {
     this.resumeFind.on("change", (_e, cx) => this.redraw(cx));
     this.resumeFind.on("submit", () => {
       const first = (this.recent ?? []).find(findsIn(this.resumeFind.value()));
-      if (!first) return;
-      this.resumeOne(place, first);
-      closeOverlay(props().overlay);
+      if (first) this.pickResume(place, first);
     });
     this.resumeFind.focus();
     this.askAgents(place, cx);
@@ -2675,7 +2687,7 @@ export default class Spaces extends RetryingView {
     const starting = startingNow(shared(STARTING));
     const now = Date.now();
     const state = (c) => (held.get(keyOf(c))?.asleep ? "Asleep" : held.has(keyOf(c)) ? "Open" : starting[keyOf(c)] ? "Starting" : null);
-    const rows = listed.map((c) => item(c.title, () => this.resumeOne(place, c), { icon: icon(c.program), hint: state(c) ?? resumeHint(c, { scoped, now }) }));
+    const rows = listed.map((c) => item(c.title, () => this.pickResume(place, c), { icon: icon(c.program), keep: true, hint: state(c) ?? resumeHint(c, { scoped, now }) }));
     const fresh = () => (scoped ? this.newAgentMenu(place) : this.newConversationMenu());
     const middle = failed ? [{ failure: { text: `Can't list conversations on ${place.machine || "this computer"}`, source: failed, fix: "Refresh", onClick: (cx) => { this.loadRecent(place, cx); this.redraw(cx); } } }]
       : !recent ? [{ loading: true }, { loading: true }, { loading: true }]
@@ -2692,6 +2704,11 @@ export default class Spaces extends RetryingView {
     return this.popup(t, lines.title, lines.items);
   }
 
+  pickResume(place, c) {
+    if (!this.claimStart()) return;
+    this.resumeOne(place, c).catch(notStarted(c.title)).finally(() => closeOverlay(props().overlay));
+  }
+
   async resumeOne(place, c) {
     await this.heldReady;
     const held = heldBy(this.recent ?? [c], this.held ?? []).get(keyOf(c));
@@ -2706,7 +2723,7 @@ export default class Spaces extends RetryingView {
     if (!argv) { setShared(STARTING, Object.fromEntries(Object.entries(startingNow(shared(STARTING))).filter(([k]) => k !== keyOf(c)))); return; }
     const open = openSpaceAt(spaces(), c.cwd, machine);
     const target = place.folder ? place : open ? placeOfSpace(open) : placeOfKey(`${machine ?? ""}:${c.cwd}`);
-    viewerFor(machine).then((viewed) => startIn(target, viewed(argv)));
+    startIn(target, (await viewerFor(machine))(argv));
   }
 
   treesLines(place, trees, item) {
@@ -2889,7 +2906,12 @@ export default class Spaces extends RetryingView {
       shared: this.sharedFound?.[a.address] ?? null,
       cache: this.cacheSig && !(a.labels && isParked(a, ctx.now)) ? cacheWarning(cacheDue(a, this.threads?.[a.address], ctx.now)) : null,
       hint: this.hintFor(a.address),
+      recap: this.recapFor(a),
     };
+  }
+
+  recapFor(a) {
+    return recapOf(this.termBy?.get(terminalOf(a))?.labels, this.showRecap);
   }
 
   helpers() {
@@ -3102,7 +3124,7 @@ export default class Spaces extends RetryingView {
       presses: {
         plus: () => this.startMenu(view),
         "panel-left": () => this.toggleRail(),
-        ...(!collapsed || open ? { search: () => (collapsed ? run("mod.open", { name: "picker" }) : this.openFind()) } : {}),
+        ...(!collapsed || open ? { search: () => (collapsed ? run("mod.open", { name: "fleet-goto" }) : this.openFind()) } : {}),
         ...(collapsed ? { [open ? "chevron-up" : "chevron-down"]: more } : {}),
       },
       onOpen: (next) => { this.orderOpen = next ? form : null; this.paint(); },
@@ -3943,6 +3965,7 @@ export default class Spaces extends RetryingView {
     this.showTime = shown("sidebar.time", true, map);
     this.staleAfter = STALE_AFTER[choice("sidebar.stale", map)] ?? STALE_MS;
     this.showTasks = runs("sidebar.tasks", map);
+    this.showRecap = shown("sidebar.recap", true, map);
     const read = { terms: terminals(), alive: this.alive, strip: shared("strip.state") ?? {}, places: placesOf(sp, ps), now: Date.now() };
     // Each terminal now: a conversation read from another process in it is not this one's.
     this.termBy = new Map(read.terms.map((k) => [k.address, k]));

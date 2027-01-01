@@ -4,16 +4,17 @@ import { folderWord } from "./folder-word.js";
 // fold state lives in main.js.
 import { div } from "gpui-kit";
 import { run, openOverlay } from "herdr";
-import { NAME_LABEL } from "./marks.js";
+import { NAME_LABEL, helperTitle, subStatus, programOf } from "./marks.js";
 import { tellsSomething } from "./pure.js";
 import { parseProcesses, etimeMs } from "./procs.js";
 import { oneLine } from "./since-left-model.js";
 import { G, GLIDE, H, R, DIALOG, SIDEBAR, sidebarSides } from "./ui.js";
 import { mark, MARK_SIZES } from "./ui-mark.js";
+import { clipped } from "./ui-tooltip.js";
 import { sessionRow } from "./session-row.js";
 import { blockedKind } from "./ask.js";
 
-export { NAME_LABEL };
+export { NAME_LABEL, subStatus, programOf };
 
 
 // Native GPUI motion, no per-frame script; fold and pill share the pace so they move together.
@@ -229,13 +230,10 @@ export function unwrap(command) {
   return inner.replace(/\s+/g, " ").trim();
 }
 
-// Never done: a sub-agent reports to its parent, and the parent's done is the news.
-export const subStatus = (s) => (s === "error" ? "blocked" : s === "done" ? "idle" : ["working", "blocked", "idle"].includes(s) ? s : null);
-
 export function nest(rows, all = []) {
   const listed = new Set(rows.map((a) => a.address));
   const sub = (k) => ({ address: k.address, pane: null, tab: null, sub: true, status: subStatus(k.status),
-    program: k.program, title: k.name || k.template || k.program?.name || k.address, name: k.labels?.[NAME_LABEL] || undefined, seq: 0 });
+    program: k.program, title: helperTitle(k), name: k.labels?.[NAME_LABEL] || undefined, seq: 0 });
   const pairs = [
     ...rows.filter((a) => a.parent).map((a) => [a.parent, a]),
     ...all.filter((k) => k.parent && k.state === "live" && !listed.has(k.address)).map((k) => [k.parent, sub(k)]),
@@ -373,10 +371,7 @@ export function withTerminals(list, ps, ss) {
 export const mostUrgent = (list) => list.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
 
 const GUIDE_KIND = { "├": "tee", "└": "end", "│": "pass" };
-// The program's own art, or the terminal's icon for a terminal or an unknown program.
-export const programOf = (a) => (a.program?.icon ? { icon: a.program.icon, tint: a.program.tint } : "terminal");
-const TASK_TIP = 90;
-const tasksTip = (tasks) => tasks.map((x) => `${x.command.length > TASK_TIP ? `${x.command.slice(0, TASK_TIP - 1)}\u2026` : x.command} \u00b7 ${x.time}`).join("\n");
+const tasksTip = (tasks) => tasks.map((x) => `${clipped(x.command)} \u00b7 ${x.time}`).join("\n");
 
 // A sub-agent's tree lines (├ └ │), one per depth below `base`, as the row's guides.
 const guidesOf = (base, lines) => (lines.length ? [...Array.from({ length: base }, () => null), ...lines.map((l) => GUIDE_KIND[l] ?? null)] : []);
@@ -430,6 +425,7 @@ export function sessionProps(a, base, row, more = {}) {
     pr: more.pr ?? null,
     ...(more.hint ? { hint: more.hint } : {}),
     ...(row?.failure ? { failure: row.failure } : {}),
+    ...(more.recap ? { recap: more.recap } : {}),
     // Files two agents changed come first: losing work outweighs a dearer next message.
     ...(two && (more.shared || more.cache) ? { warning: more.shared ?? more.cache } : {}),
     ...(!two && (more.shared || more.cache) ? { place: (more.shared ?? more.cache).text, placeTip: (more.shared ?? more.cache).tip } : {}),

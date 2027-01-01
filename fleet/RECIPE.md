@@ -592,6 +592,12 @@ Left to right, then top to bottom. Sizes are px at zoom 1.
     split right, left and down through the strip, width, right-clicks
     to the program, send back, "Open with…" (when the pane has a folder),
     "Send to an agent…", close.
+  - `fleet-goto`: Go to (Herdr's Go to key, a popup at the top): each agent
+    and terminal by its sidebar name under its project, each helper right
+    under the agent that started it, busy projects first, quiet ones under
+    Earlier, then New tab and New project here and on each connected
+    computer. Typing finds a project, tab or name; Enter focuses the pane or
+    opens a helper as the sidebar does; Ctrl+D closes the row's tab.
   - `fleet-toast`: notifications (root `toast`): one already up isn't shown
     again; the newest 3 stay (shared `fleet.toasts`).
   - `fleet-send`: a dialog (520 wide), `{pane}`: every other agent pane
@@ -685,6 +691,7 @@ Left to right, then top to bottom. Sizes are px at zoom 1.
     `task_complete`), files whose write succeeded and commands run, and the last reply. A row: the prompt, its
     end time, the reply's first sentence, its length and files. Enter or a click opens it whole; Esc goes back.
   - `fleet-containers` (own mod): `docker ps -a`, `images`, `stats` in front.
+  - `fleet-limits` (own mod): plan limits; `node ask.mjs` asks each agent's own program, here and on the project's computer.
   - Mods: Herdr (Apache-2.0) via 0OZ/minimalistic; `"place": "none"`.
   - Own-folder imports only: `scripts/sync-share.mjs` copies shared files;
     `npm run sync:share -- --check` detects drift. Kdb batches same-tick calls;
@@ -695,18 +702,13 @@ Left to right, then top to bottom. Sizes are px at zoom 1.
   `watchFolder`, `readTextFile`, `openOverlay`, `run`, `home`, `appHome`,
   `updates`.
 - **Commands**: `layout.set`, `layout.resize`, `space.*`, `tab.*`, `pane.*`,
-  `app.settings`, `app.palette`, `mod.open` (`picker`, `machine-add`,
+  `app.settings`, `app.palette`, `mod.open` (`fleet-goto`, `machine-add`,
   `open-with`), `terminal.open`.
-- **Shipped overlays used**: `menu`, `new-menu`, `picker`, `machine-add`.
+- **Shipped overlays used**: `menu`, `new-menu`, `machine-add`.
 - **Programs run**: `git` (spaces, Files), `sh` (Files listing),
   `hc` (machines) and, for Open with, `sh`, `open`, `plutil` and `sips`
   (macOS) and the chosen editor. The PR panel runs `gh` and `git` only while
-  shown. Tasks (`tasks.js`, `todo.js`) is the `todos` table of the fleet.db on the computer that holds each
-  project (another computer's through `hc`, as the sidebar reads it): the project you are in, then every project
-  with a to-do, reread every 4 seconds while shown.
-  Agents write it with `fleet-panel/fleet-todo` (`sh`, `sqlite3`, `git`): add, list, done. Settings, Pieces, Agents keep the to-do
-  runs its install and uninstall, which write the rule to `~/.claude/rules/fleet-todo.md`, a marked block in
-  `~/.pi/agent/APPEND_SYSTEM.md` and a marked top-level `developer_instructions` in `~/.codex/config.toml`, and remove them.
+  shown. Tasks: [RECIPE-tasks.md](RECIPE-tasks.md).
   Caffeine runs `pmset` through `sudo` and `launchctl` (macOS),
   `systemd-run` and `systemd-inhibit` (Linux) or PowerShell (Windows) on the
   computer it is turned on for, reads each computer once when it connects and

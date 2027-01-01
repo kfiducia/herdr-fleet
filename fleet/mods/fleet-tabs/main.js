@@ -8,7 +8,7 @@ import { fileApi } from "./platform-files.js";
 // Modified by Iván Campaña (https://github.com/icampana): layout writers set the tree only when it is Fleet's, so a switch from another layout never saves that layout into fleet.json.
 import { View, div } from "gpui-kit";
 import { Popover } from "gpui-base";
-import { spaces, panes, run, openOverlay, props, theme, window, shared, setShared, layout, appHome, exec, watchFolder, nextCommand, home, machines, notify, checking, terminals, readTextFile, writeTextFile } from "herdr";
+import { spaces, panes, run, openOverlay, props, theme, window, shared, setShared, layout, appHome, exec, watchFolder, nextCommand, home, machines, notify, checking, terminals, readTextFile, writeTextFile, keys } from "herdr";
 import { walkLayout, commitLayout, sidebarBack, foldSidebar, dropStripDrag } from "./layout.js";
 import { Updater } from "./update.js";
 import { arriveOnLinux, herdrIsTerminal } from "./linux-arrival.js";
@@ -55,6 +55,8 @@ const PANELS = {
   ports: { mod: "fleet-panel", props: { panel: "ports" } },
   look: { mod: "fleet-panel", props: { panel: "look" } },
   timeline: { mod: "fleet-panel", props: { panel: "timeline" } },
+  snippets: { mod: "fleet-panel", props: { panel: "snippets" } },
+  limits: { mod: "fleet-limits" },
   containers: { mod: "fleet-containers" },
   insights: { mod: "fleet-spend" },
   memory: { mod: "fleet-guard" },
@@ -95,6 +97,8 @@ const BUILTIN = [
   { id: "memory", label: "Memory", icon: "lu-memory-stick" },
   { id: "look", label: "Images", icon: "lu-image" },
   { id: "timeline", label: "Timeline", icon: "lu-history" },
+  { id: "snippets", label: "Snippets", icon: "lu-bookmark" },
+  { id: "limits", label: "Limits", icon: "lu-gauge" },
   { id: "sim", label: "Simulator", icon: "lu-smartphone" },
   { id: "dojo", label: "hjkl dōjō", icon: "lu-gamepad-2" },
 ];
@@ -186,13 +190,13 @@ export default class Tabs extends View {
       // The bar is always on screen and the sidebar's footer may not be, so the bar polls for releases.
       this.updater = new Updater();
       this.updater.start(cx);
-      afterMount(cx, (later) => later.spawn(() => this.refreshTodoRule()));
+      afterMount(cx, (later) => later.spawn(() => this.removeTodoRule()));
       cx.timer.after(0, (next) => this.probeSimulator(next));
       readCommands(cx, () => nextCommand(), (c, cx) => this.barCommand(c, cx));
     }
   }
 
-  refreshTodoRule() {
+  removeTodoRule() {
     if (window()?.platform === "windows") return Promise.resolve(null);
     return exec("sh", [paths.join(appHome(), "mods", "fleet-panel", "fleet-todo"), "refresh"], { timeout: 60_000 }).catch(() => null);
   }
@@ -646,17 +650,18 @@ export default class Tabs extends View {
     const doorDrops = dropMarks(doors.map((p) => p.id), this.dragPanel, this.dropPanel);
     // Cmd+N reaches the Nth tab only while two or more show (else it goes to project N): its key beside it then.
     const hints = openTabs.length > 1 && shown("keys.hints", true, pieces(shared));
-    const hintFor = (tab) => { const n = openTabs.indexOf(tab) + 1; return hints && n <= 9 ? hintOf(`fleet-tabs.tab-${n}`) : null; };
+    const bindings = keys();
+    const hintFor = (tab) => { const n = openTabs.indexOf(tab) + 1; return hints && n <= 9 ? hintOf(`fleet-tabs.tab-${n}`, bindings) : null; };
     const items = drawn.map((tab) => ({ ...this.tabLook(tab, ps), closable: openTabs.length > 1, drop: drops[tab.id] ?? false, hint: hintFor(tab) }));
     const more = plus(folded.length);
     const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
     const tips = {
-      "New tab": tooltip({ label: "New tab", chord: boundChord("fleet-spaces.start") }),
-      Arrange: tooltip({ label: "Arrange", chord: boundChord("fleet-strip.arrange") }),
-      Solo: tooltip({ label: "Solo: this pane fills the strip", chord: boundChord("fleet-strip.solo") }),
-      "Show all panes": tooltip({ label: "Show all panes again", chord: boundChord("fleet-strip.solo") }),
-      "fleet help": tooltip({ label: "fleet help", chord: boundChord("mod.open:fleet-help") }),
-      ...Object.fromEntries(doors.map((p, i) => [p.label, tooltip({ label: p.label, chord: boundChord(`fleet-tabs.panel-${i + 1}`) })])),
+      "New tab": tooltip({ label: "New tab", chord: boundChord("fleet-spaces.start", bindings) }),
+      Arrange: tooltip({ label: "Arrange", chord: boundChord("fleet-strip.arrange", bindings) }),
+      Solo: tooltip({ label: "Solo: this pane fills the strip", chord: boundChord("fleet-strip.solo", bindings) }),
+      "Show all panes": tooltip({ label: "Show all panes again", chord: boundChord("fleet-strip.solo", bindings) }),
+      "fleet help": tooltip({ label: "fleet help", chord: boundChord("mod.open:fleet-help", bindings) }),
+      ...Object.fromEntries(doors.map((p, i) => [p.label, tooltip({ label: p.label, chord: boundChord(`fleet-tabs.panel-${i + 1}`, bindings) })])),
     };
     const presses = {
       "circle-question-mark": () => run("mod.open", { name: "fleet-help" }),

@@ -106,7 +106,8 @@
     "cmd-alt-6": "fleet-spaces.go-agent-6",
     "cmd-alt-7": "fleet-spaces.go-agent-7",
     "cmd-alt-8": "fleet-spaces.go-agent-8",
-    "cmd-alt-9": "fleet-spaces.go-agent-9"
+    "cmd-alt-9": "fleet-spaces.go-agent-9",
+    "cmd-p": "mod.open:fleet-goto"
   },
   "mod:fleet-spend": {
     "cmd-r": "fleet-spend.refresh",

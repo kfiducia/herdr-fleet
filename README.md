@@ -121,6 +121,12 @@ On Windows, merge `fleet/keys.windows.json` into your Herdr keys instead of
   battery, until you turn it off, its battery reaches 15% or it restarts.
   The first time, it asks for that computer's password once. On Windows it
   keeps the computer from idle sleep only.
+- **Snippets.** A panel that keeps the commands and agent prompts you use
+  often. Run sends a command to the focused terminal or opens it in a new tab,
+  and starts a prompt with the agent and the folder you chose. Made by Leangseu Kim.
+- **Limits.** A panel with how much of your plans you have used and when each limit
+  resets: Claude Code, Codex, Grok, Copilot, Antigravity, Amp, Kiro and oh-my-pi,
+  on whichever computer holds the project and on this one.
 - **Take over.** Open with… opens the pane's folder, worktree included, in your
   editor. Cmd+Alt+S hands a pane's work to another agent, or to every agent in
   a project. Cmd+Alt+T opens Arrangements: save the tab, then open it in any
@@ -203,7 +209,8 @@ Everything runs on your machine, and reads only the folders you work in:
 and `systemd-inhibit`, and Herdr's `hc`. What reaches the network: PR and
 Shipped through `gh`, only while their panel is shown; the update check, `git ls-remote` on fleet's
 GitHub repository, and the download of a release you install; Spend's daily
-fetch of OpenRouter's price list; the hjkl dōjō's pet picker, which downloads
+fetch of OpenRouter's price list; Limits, which has your agents' own programs (and `gh` for Copilot) ask for
+your plans' limits while its panel is open; the hjkl dōjō's pet picker, which downloads
 the agents' pets from persistent.oaistatic.com and codex-pets.net and keeps only
 files whose checksum it knows;
 Add a computer, which reads Tailscale's list of your computers and, unless
@@ -239,10 +246,11 @@ the stable `vX.Y.Z`. Docs do not bump the version. How to work on it:
 ## Credits and license
 
 The idea of a simulator panel beside the agent came from herdr-sim by Robert Soriano.
+The idea of a panel with each plan's limits came from the Agents panel of Omarchy.
 
 Grown out of the mods shipped with Herdr; [NOTICE](NOTICE) says who changed
 what. Contributors: Iván Campaña ([icampana](https://github.com/icampana)),
-Leangseu Kim ([leangseu](https://github.com/leangseu), pull request prompts),
+Leangseu Kim ([leangseu](https://github.com/leangseu), pull request prompts and Snippets),
 Johannes Hund ([h0ru5](https://github.com/h0ru5), markdown reviews),
 Jericho Siahaya ([jerichosiahaya](https://github.com/jerichosiahaya), Spend's source toggles) and
 Fabian ([SiliconKaiser](https://github.com/SiliconKaiser), the Markdown panel over SSH report).
