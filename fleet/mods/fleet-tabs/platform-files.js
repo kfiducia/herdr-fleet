@@ -270,6 +270,11 @@ test -d "$1"`;
     const [size, mtime] = r.stdout.trim().split(/\s+/).map(Number);
     return { size, mtime };
   };
+  // Which file this is on the disk, whatever its path's spelling; null when it can't be read.
+  const identity = async (path) => {
+    const r = await run(bin(platform, "stat"), platform === "macos" ? ["-L", "-f", "%d:%i", path] : ["-L", "-c", "%d:%i", path]).catch(() => null);
+    return r?.code === 0 ? r.stdout.trim() || null : null;
+  };
   const encode = (path, range, options) => {
     const whole = !range || (range.offset === 0 && range.length == null);
     if (platform === "windows") return whole
@@ -323,5 +328,5 @@ test -d "$1"`;
   const migrate = (from, to) => platform === "windows"
     ? ps(`$from=${psQuote(from)}; $to=${psQuote(to)}; if (-not (Test-Path -LiteralPath (Join-Path $to 'store.json')) -and (Test-Path -LiteralPath $from -PathType Container)) { [IO.Directory]::CreateDirectory($to) | Out-Null; Get-ChildItem -LiteralPath $from -Force | Copy-Item -Destination $to -Recurse -Force; Get-ChildItem -LiteralPath $to -Filter '*.lock' -Force | Remove-Item -Force -Recurse }`)
     : run("sh", ["-c", 'if [ ! -e "$2/store.json" ] && [ -d "$1" ]; then mkdir -p "$2" && cp -R "$1/." "$2/" && rm -rf "$2"/*.lock; fi', "sh", from, to]);
-  return { recent, migrate, mkdir, ownOnly, remove, copy, move, test, directory, existing, legacyStatus, drain, read, walk, size, touch, stat, encode, tree, decodeBase64File, write };
+  return { recent, migrate, mkdir, ownOnly, remove, copy, move, test, directory, existing, legacyStatus, drain, read, walk, size, touch, stat, identity, encode, tree, decodeBase64File, write };
 }

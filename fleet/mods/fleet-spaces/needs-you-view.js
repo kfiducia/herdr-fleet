@@ -32,8 +32,8 @@ export function queueControl(t, queue, collapsed, empty, toggle, title = AS_IS.t
     tip: tooltip({ label: spoken, chord: boundChord(NEXT_NEEDS) }) })("needs-you-count", tokens(t), { onClick: toggle }));
 }
 
-const sessionOf = (row, age, selected) => sessionRow({ program: programOf({ program: row.icon && { icon: row.icon, tint: row.tint } }), name: row.name,
-  activity: waitingReason(row), time: age(row), place: row.project, status: row.status, kind: row.kind ?? null, depth: 0, selected, pinnable: false, menu: false });
+const sessionOf = (row, age, { selected, recap }) => sessionRow({ program: programOf({ program: row.icon && { icon: row.icon, tint: row.tint } }), name: row.name,
+  activity: waitingReason(row), time: age(row), place: row.project, status: row.status, kind: row.kind ?? null, depth: 0, selected, recap, pinnable: false, menu: false });
 const stateOf = (queue, c, { title, retry }) => [
   ...(queue.state === "loading" ? [skeletonOf({ shape: "row" })("needs-you-loading", c)] : []),
   ...(queue.unreachable ?? []).map((name) => failureBlock({ text: cantReach([title(name)]), fix: "Refresh" })(`needs-you-unavailable-${name}`, c, { onClick: (cx) => retry(name, cx) })),
@@ -41,8 +41,8 @@ const stateOf = (queue, c, { title, retry }) => [
 
 // Each waiting agent's row, keyed `${id}-${address}`; a press goes to it.
 const waitingRows = (queue, rowFor, age, c, id) => queue.rows.map((row) => {
-  const { selected, go } = rowFor(row);
-  return sessionOf(row, age, selected)(`${id}-${row.address}`, c, { onClick: go });
+  const { go, ...seen } = rowFor(row);
+  return sessionOf(row, age, seen)(`${id}-${row.address}`, c, { onClick: go });
 });
 
 // Above the tree, while someone waits: its section heading and each waiting agent, a press goes to it. The tree stays below.

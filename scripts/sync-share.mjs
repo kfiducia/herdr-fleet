@@ -16,10 +16,9 @@ const COMMON = [
   // The lines every right-click menu ends with, and Hide with its Undo.
   { source: "fleet/mods/fleet-panel/piece-lines.js", copies: ["fleet-spaces", "fleet-strip", "fleet-chrome", "fleet-tabs", "fleet-status", "fleet-menu"].map((m) => `fleet/mods/${m}/piece-lines.js`) },
   // An agent's program icon and name, and the key caps, the same in the tabs, headers, status bar, sidebar and Send.
-  { source: "fleet/mods/fleet-spaces/marks.js", copies: ["fleet/mods/fleet-strip/marks.js", "fleet/mods/fleet-status/marks.js", "fleet/mods/fleet-send/marks.js", "fleet/mods/fleet-settings/marks.js", "fleet/mods/fleet-help/marks.js", "fleet/mods/fleet-panel/marks.js", "fleet/mods/fleet-toast/marks.js", "fleet/mods/fleet-menu/marks.js", "fleet/mods/fleet-chrome/marks.js"] },
+  { source: "fleet/mods/fleet-spaces/marks.js", copies: ["fleet/mods/fleet-strip/marks.js", "fleet/mods/fleet-status/marks.js", "fleet/mods/fleet-send/marks.js", "fleet/mods/fleet-settings/marks.js", "fleet/mods/fleet-help/marks.js", "fleet/mods/fleet-panel/marks.js", "fleet/mods/fleet-toast/marks.js", "fleet/mods/fleet-menu/marks.js", "fleet/mods/fleet-chrome/marks.js", "fleet/mods/fleet-goto/marks.js"] },
   // Text for an agent, delivered the same from Send and from Look.
-  { source: "fleet/mods/fleet-send/deliver.js", copies: ["fleet/mods/fleet-panel/deliver.js", "fleet/mods/fleet-strip/deliver.js", "fleet/mods/fleet-settings/deliver.js"] },
-  { source: "fleet/mods/fleet-panel/todo-switch.js", copies: ["fleet/mods/fleet-settings/todo-switch.js"] },
+  { source: "fleet/mods/fleet-send/deliver.js", copies: ["fleet/mods/fleet-panel/deliver.js", "fleet/mods/fleet-strip/deliver.js"] },
   // What a file is by its name: the preview panel's text, Look's pictures, Open with's "Preview in the panel".
   { source: "fleet/mods/fleet-panel/kinds.js", copies: ["fleet/mods/fleet-open-with/kinds.js"] },
   // The layout writers' helpers: what each keeps, and how a write puts it all back.
@@ -86,14 +85,15 @@ const COMMON = [
   { source: "fleet/mods/fleet-computers/reach.js", copies: ["fleet/mods/fleet-spaces/reach.js"] },
   { source: "fleet/mods/fleet-computers/nearby.js", copies: ["fleet/mods/fleet-spaces/nearby.js"] },
   { source: "fleet/mods/fleet-settings/defaults.js", copies: ["fleet/mods/fleet-tabs/defaults.js"] },
-  { source: "fleet/mods/fleet-spaces/machines.js", copies: ["fleet/mods/fleet-spend/machines.js", "fleet/mods/fleet-computers/machines.js"] },
+  ...["project-row.js", "session-row.js"].map((file) => ({ source: `fleet/mods/fleet-spaces/${file}`, copies: [`fleet/mods/fleet-goto/${file}`] })),
+  { source: "fleet/mods/fleet-spaces/machines.js", copies: ["fleet/mods/fleet-spend/machines.js", "fleet/mods/fleet-computers/machines.js", "fleet/mods/fleet-goto/machines.js"] },
   // Which panel is open, and the two hooks every panel uses to keep its own state.
   { source: "fleet/mods/fleet-panel/panel-state.js", copies: ["fleet/mods/fleet-tabs/panel-state.js"] },
   { source: "fleet/mods/fleet-sim/registration.js", copies: ["fleet/mods/fleet-tabs/sim-registration.js"] },
   // One key waiter: the sidebar's commands, and Preview's Save, each while that view is up.
   { source: "fleet/mods/fleet-spaces/sidebar.js", copies: ["fleet/mods/fleet-panel/sidebar.js"] },
   // No reassignment anywhere: retry, range, parseOr... in every mod.
-  { source: "fleet/mods/fleet-spaces/pure.js", copies: ["fleet-arrange", "fleet-chrome", "fleet-computers", "fleet-containers", "fleet-dojo", "fleet-guard", "fleet-help", "fleet-menu", "fleet-panel", "fleet-prompt", "fleet-prompt-editor", "fleet-send", "fleet-settings", "fleet-sim", "fleet-sleep", "fleet-spend", "fleet-status", "fleet-strip", "fleet-tabs", "fleet-toast", "fleet-open-with", "fleet-board"].map((m) => `fleet/mods/${m}/pure.js`).concat(["markdown-panel/mods/markdown-panel/pure.js"]) },
+  { source: "fleet/mods/fleet-spaces/pure.js", copies: ["fleet-arrange", "fleet-chrome", "fleet-computers", "fleet-containers", "fleet-dojo", "fleet-goto", "fleet-guard", "fleet-help", "fleet-limits", "fleet-menu", "fleet-panel", "fleet-prompt", "fleet-prompt-editor", "fleet-send", "fleet-settings", "fleet-sim", "fleet-sleep", "fleet-spend", "fleet-status", "fleet-strip", "fleet-tabs", "fleet-toast", "fleet-open-with", "fleet-board"].map((m) => `fleet/mods/${m}/pure.js`).concat(["markdown-panel/mods/markdown-panel/pure.js"]) },
   // Who this computer is, and rows exchanged with the others. Spend runs it; the sidebar turns it on per machine.
   { source: "fleet/mods/fleet-spend/sync.js", copies: ["fleet/mods/fleet-spaces/sync.js"] },
   { source: "fleet/mods/fleet-tabs/layout.js", copies: ["fleet/mods/fleet-strip/layout.js", "fleet/mods/fleet-spaces/layout.js", "fleet/mods/fleet-panel/layout.js", "fleet/mods/fleet-open-with/layout.js"] },
@@ -106,7 +106,7 @@ const COMMON = [
   // One wake when a panel that was behind, or hidden, is in front again.
   { source: "fleet/mods/fleet-panel/front.js", copies: ["fleet/mods/fleet-containers/front.js", "fleet/mods/fleet-sim/front.js"] },
   // An agent's herdr-ask request (the fleet.ask label), read the same in the sidebar and on the board.
-  { source: "fleet/mods/fleet-spaces/ask.js", copies: ["fleet/mods/fleet-board/ask.js"] },
+  { source: "fleet/mods/fleet-spaces/ask.js", copies: ["fleet/mods/fleet-board/ask.js", "fleet/mods/fleet-goto/ask.js"] },
   { source: "fleet/mods/fleet-spaces/term-labels.js", copies: ["fleet/mods/fleet-board/term-labels.js", "fleet/mods/fleet-strip/term-labels.js"] },
   // The sidebar's session row and section heading, the same on the board.
   { source: "fleet/mods/fleet-spaces/session-row.js", copies: ["fleet/mods/fleet-board/session-row.js"] },

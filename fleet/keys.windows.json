@@ -106,7 +106,8 @@
     "ctrl-f6": "fleet-spaces.go-agent-6",
     "ctrl-f7": "fleet-spaces.go-agent-7",
     "ctrl-f8": "fleet-spaces.go-agent-8",
-    "ctrl-f9": "fleet-spaces.go-agent-9"
+    "ctrl-f9": "fleet-spaces.go-agent-9",
+    "ctrl-shift-k": "mod.open:fleet-goto"
   },
   "mod:fleet-spend": {
     "f5": "fleet-spend.refresh",

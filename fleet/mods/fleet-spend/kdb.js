@@ -1,4 +1,4 @@
-import { paths, pathApi, appHomeDir } from "./platform-paths.js";
+import { paths, pathApi, appHomeDir, foldPlace } from "./platform-paths.js";
 // Kanso's one database, by jlopezlira (https://github.com/jlopezlira/herdr-kanso). Apache-2.0.
 // Agents are keyed by conversation: a terminal's address is reused.
 // Every change that needs to hold the row says whether it did, so a window that lost it never acts as if it had.
@@ -6,7 +6,7 @@ import { appHome } from "herdr";
 import { mapSeries, parseOr } from "./pure.js";
 import { Database, lostCall } from "./platform-database.js";
 import { sqliteLimit, CALL_MS } from "./platform-sqlite.js";
-import { serviceOn } from "./platform-host.js";
+import { serviceOn, localName, platformKnown } from "./platform-host.js";
 import { systemApi } from "./platform-system.js";
 export { CALL_MS };
 
@@ -25,7 +25,23 @@ const notIn = (col, xs) => (xs.length ? `${col} NOT IN (${xs.map(q).join(",")})`
 export const pruneSinceSql = (now, { cap, keepMs }) => `DELETE FROM since_events WHERE at < ${n(now - keepMs)} OR id NOT IN (SELECT id FROM since_events ORDER BY id DESC LIMIT ${n(cap)});
   DELETE FROM since_observed WHERE at < ${n(now - keepMs)};`;
 export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-export const projectKey = (w, home = "") => `${w?.machine ?? ""}:${w?.folder || home}`;
+// Fleet: another computer's folder keeps its spelling in a saved key. Each mod learns that computer's platform on its own, so
+// folding it would give the sidebar and the tab bar two keys for one project.
+const savedPlace = (place, own) => foldPlace(place, (machine) => (machine ? null : own));
+export const projectKey = (w, home = "") => savedPlace(`${w?.machine ?? ""}:${w?.folder || home}`, localName());
+const exactly = (p) => `(id=${q(p.id)} AND folder=${q(p.folder)} AND machine=${q(p.machine)} AND removed IS ${p.removed == null ? "" : "NOT "}NULL)`;
+const unchanged = (rows) => `(SELECT count(*) FROM projects WHERE ${rows.map(exactly).join(" OR ") || "0"})=${rows.length}`;
+const machineAsRead = (machine, rows) => `(SELECT count(*) FROM projects WHERE machine=${q(machine)})=${rows.length} AND ${unchanged(rows)}`;
+const guarded = (check, writes) => ["BEGIN IMMEDIATE;", "CREATE TEMP TABLE IF NOT EXISTS held(ok INTEGER);", "DELETE FROM held;", `INSERT INTO held SELECT ${check};`, ...writes("(SELECT ok FROM held)"), "SELECT ok AS held FROM held;", "COMMIT;"];
+const heldIn = (rows) => rows.some((r) => r.held === 1);
+const ATTEMPTS = 3;
+const keysMoved = (from, to) => [
+  `INSERT INTO panel_state(project,panel,state_json,updated_at) SELECT ${q(to)},panel,state_json,updated_at FROM panel_state WHERE project=${q(from)} ON CONFLICT(project,panel) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at WHERE excluded.updated_at > panel_state.updated_at;`,
+  `DELETE FROM panel_state WHERE project=${q(from)};`,
+  `INSERT INTO since_focus(project,focused_at,pending_json,dismissed_to) SELECT ${q(to)},focused_at,pending_json,dismissed_to FROM since_focus WHERE project=${q(from)} ON CONFLICT(project) DO UPDATE SET focused_at=excluded.focused_at,pending_json=excluded.pending_json,dismissed_to=MAX(since_focus.dismissed_to,excluded.dismissed_to) WHERE excluded.focused_at > since_focus.focused_at;`,
+  `DELETE FROM since_focus WHERE project=${q(from)};`,
+  `UPDATE since_events SET project=${q(to)} WHERE project=${q(from)};`,
+];
 // The other computer's default app home plus data/fleet. A custom HERDR_APP_HOME there is not followed.
 export const fleetDir = (home, platform) => {
   const api = pathApi(platform === "windows" ? "windows" : "macos");
@@ -73,7 +89,7 @@ export function asOfText(at, now) {
 export const conversationOf = (file) => String(file ?? "").match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/)?.[1] ?? null;
 
 // Columns added after a table's first release: [table, name, type].
-const ADDED = [["agents", "project", "TEXT"], ["agents", "project_at", "INTEGER"], ["picture_scans", "mark", "TEXT"], ["since_events", "did", "TEXT"], ["pr_items", "checks", "TEXT"], ["pr_items", "created_at", "TEXT"], ["todos", "by", "TEXT"], ["todos", "detail", "TEXT"], ["todos", "started_at", "INTEGER"], ["todos", "by_name", "TEXT"], ["todos", "by_since", "INTEGER"]];
+const ADDED = [["agents", "project", "TEXT"], ["agents", "project_at", "INTEGER"], ["picture_scans", "mark", "TEXT"], ["since_events", "did", "TEXT"], ["pr_items", "checks", "TEXT"], ["pr_items", "created_at", "TEXT"], ["todos", "by", "TEXT"], ["todos", "detail", "TEXT"], ["todos", "started_at", "INTEGER"], ["todos", "by_name", "TEXT"], ["todos", "by_since", "INTEGER"], ["todos", "folder", "TEXT"]];
 // What the old Sleep kept, dropped once: a sleep is now a label on its terminal.
 const GONE_TABLES = ["issues", "issue_boards", "issue_links"];
 const DROPPED = ["sleep_id", "restore", "step", "step_at", "sent_at", "nudged_at", "why"];
@@ -105,6 +121,7 @@ CREATE TABLE IF NOT EXISTS panel_state(project TEXT NOT NULL, panel TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS machines_off(name TEXT PRIMARY KEY, target TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', temporary INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS computer_alias(route TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL, pending INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS todos(id TEXT PRIMARY KEY, project TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL, done_at INTEGER, by TEXT);
+CREATE TABLE IF NOT EXISTS snippets(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, place TEXT NOT NULL, agent TEXT, folder TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS schedule_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, schedule TEXT NOT NULL, at INTEGER NOT NULL, ok INTEGER NOT NULL, why TEXT);
 CREATE INDEX IF NOT EXISTS schedule_runs_schedule ON schedule_runs(schedule, id);
 CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, project TEXT NOT NULL, agent TEXT NOT NULL, agent_name TEXT, run TEXT NOT NULL, prompt TEXT NOT NULL, when_json TEXT NOT NULL, tree INTEGER NOT NULL DEFAULT 0, base TEXT, paused INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, updated INTEGER NOT NULL);
@@ -124,7 +141,7 @@ export function statements(text) {
 }
 
 // sqlite3 -json prints one array per statement; a raw newline never appears inside JSON, so "]\n[" only parts them.
-export const rowsOfOutput = (out) => (out.trim() ? JSON.parse(`[${out.trim().replace(/\r\n?/g, "\n").replace(/\]\n\[/g, "],[")}]`).flat() : []);
+export const rowsOfOutput = (out) => (out.trim() ? JSON.parse(`[${out.trim().replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("]\n[", "],[")}]`).flat() : []);
 
 // The first line of what sqlite3 said: the one a person reads.
 const sqliteError = (r) => new Error((r.stderr || "sqlite3 failed").trim().split("\n")[0]);
@@ -149,6 +166,8 @@ export class Kdb extends Database {
   }
 
   get machine() { return this.on; }
+  async ownPlatform() { return (this.platform ??= await this.call((platform) => platform)); }
+  placeIn(place, own) { return foldPlace(place, (machine) => (machine ? (this.on ? null : platformKnown(machine)) : own)); }
 
   execute(text) { return super.execute(statements(text), { json: true }); }
 
@@ -183,6 +202,7 @@ export class Kdb extends Database {
     const gone = (await this.sql(`SELECT name FROM sqlite_master WHERE type='table' AND name IN (${GONE_TABLES.map((t) => `'${t}'`).join(",")});`)).map((t) => t.name);
     const changes = [...gone.map((t) => `DROP TABLE ${t};`), ...missing.map(([table, name, type]) => `ALTER TABLE ${table} ADD COLUMN ${name} ${type};`), ...(dropped.length ? statements(DROP_SLEEPS) : []), ...dropped.map((name) => `ALTER TABLE agents DROP COLUMN ${name};`)];
     if (changes.length) await this.sql(["BEGIN IMMEDIATE;", ...changes, "COMMIT;"]);
+    await this.foldWith((text) => this.sql(text));
   }
 
   enqueue(text) {
@@ -212,7 +232,8 @@ export class Kdb extends Database {
     try {
       const text = batch.flatMap((call, i) => [...statements(call.text), `.print ${marker}:${i}`]);
       const result = await this.bound(this.execute(text), sqliteLimit(text));
-      const chunks = String(result.stdout ?? "").split(new RegExp(`^${marker}:[0-9]+\\r?$`, "gm"));
+      const [first, ...after] = String(result.stdout ?? "").split(`${marker}:`);
+      const chunks = [first, ...after.map((chunk) => chunk.slice(chunk.indexOf("\n") + 1))];
       const completed = chunks.length - 1;
       chunks.slice(0, completed).forEach((chunk, i) => batch[i].resolve(rowsOfOutput(chunk)));
       if (completed === batch.length) return;
@@ -317,20 +338,57 @@ export class Kdb extends Database {
     const rows = places.filter((p) => p.folder).map((p) => `INSERT OR IGNORE INTO projects(id,name,folder,machine,added) SELECT ${q(newId())},${q(p.name)},${q(p.folder)},${q(p.machine ?? "")},${n(now)} WHERE ${todo};`);
     return this.run(["BEGIN IMMEDIATE;", ...rows, `INSERT OR IGNORE INTO meta(key,value) VALUES('projects','${n(now)}');`, "COMMIT;"]);
   }
+  async onMachine(machine, folder) {
+    const [all, own] = await Promise.all([this.read(`SELECT * FROM projects WHERE machine=${q(machine)};`), this.ownPlatform()]);
+    const key = (path) => this.placeIn(`${machine}:${path}`, own);
+    return { all, there: all.filter((p) => key(p.folder) === key(folder)) };
+  }
   // A place added again comes back (with its name) instead of standing twice; `existed`: it was there already.
-  async addProject({ name, folder, machine = "" }, now = Date.now()) {
-    const was = (await this.read(`SELECT * FROM projects WHERE machine=${q(machine)} AND folder=${q(folder)};`))[0] ?? null;
-    const [row] = await this.run(`INSERT INTO projects(id,name,folder,machine,added) VALUES(${q(newId())},${q(name)},${q(folder)},${q(machine)},${n(now)})
-      ON CONFLICT(machine,folder) DO UPDATE SET name=CASE WHEN projects.removed IS NULL THEN projects.name ELSE excluded.name END, removed=NULL RETURNING *;`);
-    return { row, existed: Boolean(was && was.removed == null) };
+  async addProject({ name, folder, machine = "" }, now = Date.now(), attempt = 1) {
+    const { all, there } = await this.onMachine(machine, folder);
+    const was = there.find((p) => p.removed == null) ?? there.find((p) => p.folder === folder) ?? there[0] ?? null;
+    const rows = await this.run(guarded(machineAsRead(machine, all), (ok) => [`INSERT INTO projects(id,name,folder,machine,added) SELECT ${q(newId())},${q(name)},${q(was?.folder ?? folder)},${q(machine)},${n(now)} WHERE ${ok}
+      ON CONFLICT(machine,folder) DO UPDATE SET name=CASE WHEN projects.removed IS NULL THEN projects.name ELSE excluded.name END, removed=NULL RETURNING *;`]));
+    if (heldIn(rows)) return { row: rows.find((r) => r.id != null), existed: Boolean(was && was.removed == null) };
+    if (attempt >= ATTEMPTS) throw new Error("Projects kept changing; add it again.");
+    return this.addProject({ name, folder, machine }, now, attempt + 1);
   }
   removeProject(id, now = Date.now()) { return this.held(`UPDATE projects SET removed=${n(now)} WHERE id=${q(id)} AND removed IS NULL RETURNING id;`); }
   // Throws when another project is already there.
-  relocateProject(id, folder) {
+  async relocateProject(id, folder, attempt = 1) {
+    const taken = new Error("That folder is already a project.");
+    const [moving] = await this.read(`SELECT * FROM projects WHERE id=${q(id)};`);
+    if (!moving) return;
+    const { all, there } = await this.onMachine(moving.machine, folder);
+    const others = there.filter((p) => p.id !== id);
+    if (others.some((p) => p.removed == null)) throw taken;
     // A project you removed from there does not hold the place.
-    return this.run(`BEGIN IMMEDIATE;DELETE FROM projects WHERE removed IS NOT NULL AND folder=${q(folder)} AND machine=(SELECT machine FROM projects WHERE id=${q(id)});
-      UPDATE projects SET folder=${q(folder)} WHERE id=${q(id)};COMMIT;`)
-      .catch((e) => { throw new Error(/UNIQUE/.test(e.message) ? "That folder is already a project." : e.message); });
+    const rows = await this.run(guarded(machineAsRead(moving.machine, all), (ok) => [
+      ...others.map((p) => `DELETE FROM projects WHERE id=${q(p.id)} AND removed IS NOT NULL AND ${ok};`),
+      `UPDATE projects SET folder=${q(folder)} WHERE id=${q(id)} AND ${ok};`,
+    ])).catch((e) => { throw /UNIQUE/.test(e.message) ? taken : e; });
+    if (heldIn(rows)) return;
+    if (attempt >= ATTEMPTS) throw new Error("Projects kept changing; move it again.");
+    return this.relocateProject(id, folder, attempt + 1);
+  }
+  async mergeProjects(merges) {
+    const into = ({ keep, drop }) => {
+      const ids = drop.map((p) => q(p.id)).join(",");
+      return guarded(`${unchanged([keep, ...drop])} AND ${[keep, ...drop].every((p) => p.removed == null) ? 1 : 0}`, (ok) => [
+        `UPDATE todos SET project=${q(keep.id)} WHERE project IN (${ids}) AND ${ok};`, `UPDATE pr_repos SET project_id=${q(keep.id)} WHERE project_id IN (${ids}) AND ${ok};`,
+        `UPDATE projects SET agent=coalesce(agent,(SELECT agent FROM projects WHERE id IN (${ids}) AND agent IS NOT NULL ORDER BY added LIMIT 1)) WHERE id=${q(keep.id)} AND ${ok};`,
+        `DELETE FROM projects WHERE id IN (${ids}) AND ${ok};`]);
+    };
+    const held = await mapSeries(merges, async (merge) => (heldIn(await this.run(into(merge))) ? [merge.keep.id] : []));
+    return held.flat();
+  }
+  foldKeys() { return this.foldWith((text) => this.run(text)); }
+  async foldWith(send) {
+    const keys = await send("SELECT project FROM panel_state UNION SELECT project FROM since_focus UNION SELECT project FROM since_events;");
+    const own = await this.ownPlatform();
+    const moves = keys.map((k) => [k.project, savedPlace(k.project, own)]).filter(([from, to]) => from !== to);
+    if (moves.length) await send(["BEGIN IMMEDIATE;", ...moves.flatMap(([from, to]) => keysMoved(from, to)), "COMMIT;"]);
+    return moves.length;
   }
   setProjectAgent(id, agent) { return this.run(`UPDATE projects SET agent=${q(agent)} WHERE id=${q(id)};`); }
 
@@ -367,6 +425,12 @@ export class Kdb extends Database {
   clearPanelState(project, panel) {
     return this.run(`DELETE FROM panel_state WHERE project=${q(project)} AND panel=${q(panel)};`);
   }
+  snippets() { return this.read("SELECT * FROM snippets ORDER BY created, rowid;"); }
+  saveSnippet(s, now = Date.now()) {
+    return this.run(`INSERT INTO snippets(id,name,kind,body,place,agent,folder,created) VALUES(${[s.id, s.name, s.kind, s.body, s.place, s.agent, s.folder].map(q).join(",")},${n(s.created ?? now)})
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,body=excluded.body,place=excluded.place,agent=excluded.agent,folder=excluded.folder;`);
+  }
+  deleteSnippet(id) { return this.run(`DELETE FROM snippets WHERE id=${q(id)};`); }
   schedules() { return this.read("SELECT * FROM schedules ORDER BY created;"); }
   saveSchedule(s, now = Date.now()) {
     return this.run(`INSERT INTO schedules(id,project,agent,agent_name,run,prompt,when_json,tree,base,paused,created,updated)

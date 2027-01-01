@@ -120,6 +120,7 @@ export const DEFAULT_KEYS = {
       "cmd-alt-7": "fleet-spaces.go-agent-7",
       "cmd-alt-8": "fleet-spaces.go-agent-8",
       "cmd-alt-9": "fleet-spaces.go-agent-9",
+      "cmd-p": "mod.open:fleet-goto",
     },
     "mod:fleet-spend": {
       "cmd-r": "fleet-spend.refresh",
@@ -240,6 +241,7 @@ export const DEFAULT_KEYS = {
       "ctrl-f7": "fleet-spaces.go-agent-7",
       "ctrl-f8": "fleet-spaces.go-agent-8",
       "ctrl-f9": "fleet-spaces.go-agent-9",
+      "ctrl-shift-k": "mod.open:fleet-goto",
     },
     "mod:fleet-spend": {
       "f5": "fleet-spend.refresh",

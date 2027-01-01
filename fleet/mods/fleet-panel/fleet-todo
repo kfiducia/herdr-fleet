@@ -1,8 +1,6 @@
 #!/bin/sh
 home=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 db=$home/data/fleet/fleet.db
-shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-me="sh $(shq "$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")")"
 mark="fleet-todo"
 here=$(pwd -P)
 who=${HC_TERMINAL_ID:-}
@@ -10,6 +8,17 @@ umask 077
 claude_rule=$HOME/.claude/rules/fleet-todo.md
 pi_append=$HOME/.pi/agent/APPEND_SYSTEM.md
 codex_config=$HOME/.codex/config.toml
+claude_dir=$HOME/.claude
+codex_sessions=$HOME/.codex/sessions
+pi_sessions=${PI_CODING_AGENT_SESSION_DIR:-$HOME/.pi/agent/sessions}
+tools=$home/data/fleet/plan-tools
+cleaned=$home/data/fleet/rules-removed
+claude_settings=$claude_dir/settings.json
+pi_settings=$HOME/.pi/agent/settings.json
+claude_key=CLAUDE_CODE_ENABLE_TODO_TOOLS
+codex_open="# fleet-plans"
+codex_close="# /fleet-plans"
+window=2000000
 
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
 sql() { sqlite3 -cmd ".timeout 5000" "$db" "$@"; }
@@ -19,34 +28,74 @@ now() { echo "$(date +%s)000"; }
 mine() { [ -n "$who" ] || fail "run this from an agent's terminal in fleet: HC_TERMINAL_ID is not set"; }
 columns() {
   have=$(sql "SELECT group_concat(name,' ') FROM pragma_table_info('todos');") || fail "cannot read $db"
-  for col in "detail TEXT" "started_at INTEGER" "by_name TEXT" "by_since INTEGER"; do
+  for col in "detail TEXT" "started_at INTEGER" "by_name TEXT" "by_since INTEGER" "folder TEXT"; do
     case " $have " in *" ${col% *} "*) ;; *) sql "ALTER TABLE todos ADD COLUMN $col;" >/dev/null 2>&1 || true ;; esac
   done
 }
 new_id() { printf '%x%s' "$(date +%s)" "$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"; }
 
-rule() {
-  cat <<RULE
-## To-do in fleet
-Show your plan in fleet while you work, without being asked, so the person sees what you will do. Before you start work, add every step you plan, in order, each with one line saying what it changes or why: \`$me add "<step>" "<detail>"\`. When you begin a step: \`$me start <id>\`. When you finish it: \`$me done <id>\`. When the plan changes, add the new steps. \`$me list\` shows your steps with their ids and states.
-RULE
+us=$(printf '\037')
+case $(uname -s 2>/dev/null) in
+  Darwin) fold=nfc ;;
+  MINGW*|MSYS*|CYGWIN*) fold=case ;;
+  *) fold= ;;
+esac
+keyed() {
+  if [ -z "$fold" ]; then sed ''
+  elif perl -MUnicode::Normalize -e 1 2>/dev/null; then FLEET_FOLD=$fold perl -CSD -MUnicode::Normalize -ne '
+    sub key { join "", map { my $c = $_; join "", map { lc } split //, uc $c } split //, $_[0] }
+    chomp; my ($id, $path) = split /\x1f/, $_, 2; $path //= "";
+    print $id, "\x1f", ($ENV{FLEET_FOLD} eq "nfc" ? NFC(key(NFC($path))) : key($path)), "\n"'
+  else awk -F "$us" -v s="$us" '{ print $1 s tolower(substr($0, length($1) + 2)) }'; fi
 }
+key_of() { k=$(printf '%s%s\n' "$us" "$1" | keyed); printf '%s' "${k#*"$us"}"; }
+inside() { [ -n "$2" ] || return 0; case $1 in "$2"|"$2"/*) return 0 ;; esac; return 1; }
 
 find_project() {
-  h=$(q "$here")
-  sql "SELECT id FROM projects WHERE removed IS NULL AND machine='' AND ($h=rtrim(folder,'/') OR substr($h,1,length(rtrim(folder,'/'))+1)=rtrim(folder,'/')||'/') ORDER BY length(rtrim(folder,'/')) DESC LIMIT 1;" || fail "cannot read $db"
+  rows=$(sql -separator "$us" "SELECT id, rtrim(folder,'/') FROM projects WHERE removed IS NULL AND machine='';") || fail "cannot read $db"
+  here_key=$(key_of "$here")
+  printf '%s\n' "$rows" | keyed | {
+    best= size=-1
+    while IFS="$us" read -r id key; do
+      if [ -n "$id" ] && inside "$here_key" "$key" && [ "${#key}" -gt "$size" ]; then best=$id size=${#key}; fi
+    done
+    printf '%s' "$best"
+  }
 }
 
-project() {
-  found=$(find_project) || exit 1
-  if [ -z "$found" ]; then
-    top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$here")
-    found=$(sql "INSERT INTO projects(id,name,folder,machine,added) VALUES($(q "$(new_id)"),$(q "$(basename "$top")"),$(q "$top"),'',$(now)) ON CONFLICT(machine,folder) DO UPDATE SET removed=NULL RETURNING id;") || fail "cannot add this folder as a project"
+steps_here() {
+  p=$(find_project) || exit 1
+  rows=$(sql -separator "$us" "SELECT id, rtrim(folder,'/') FROM todos WHERE by=$(q "$who") AND project='' AND coalesce(folder,'')<>'';") || fail "cannot read $db"
+  here_key=$(key_of "$here")
+  ids=$(printf '%s\n' "$rows" | keyed | while IFS="$us" read -r id key; do
+    [ -n "$id" ] && inside "$here_key" "$key" && printf '%s,' "$(q "$id")"
+  done)
+  printf "by=%s AND ((%s<>'' AND project=%s) OR id IN (%sNULL))" "$(q "$who")" "$(q "$p")" "$(q "$p")" "$ids"
+}
+
+spelled() {
+  want=$(key_of "$1")
+  rows=$(sql -separator "$us" "SELECT rtrim(folder,'/'), rtrim(folder,'/') FROM todos WHERE project='' AND coalesce(folder,'')<>'' GROUP BY rtrim(folder,'/') ORDER BY min(created);") || fail "cannot read $db"
+  seen=$(printf '%s\n' "$rows" | keyed | while IFS="$us" read -r raw key; do
+    [ -n "$raw" ] && [ "$key" = "$want" ] && { printf '%s' "$raw"; break; }
+  done)
+  printf '%s' "${seen:-$1}"
+}
+
+kept() { note "a write to $1 stopped partway: your original is $1.fleet-was; move it back, then try again"; }
+same() { [ "$(cat "$1"; echo .)" = "$(cat "$2"; echo .)" ]; }
+# A write that stops partway (a full disk) puts back what was there; the copy stays only if that fails too.
+put() {
+  [ -f "$2" ] || return 1
+  if [ -e "$1.fleet-was" ]; then rm -f "$2"; kept "$1"; return 1; fi
+  if [ -e "$1" ]; then
+    if [ ! -w "$1" ] || ! (umask 077; cat "$1" > "$1.fleet-was"); then rm -f "$2" "$1.fleet-was"; return 1; fi
   fi
-  printf '%s' "$found"
+  cat "$2" > "$1"; wrote=$?
+  rm -f "$2"
+  if [ "$wrote" -eq 0 ] || { [ -f "$1.fleet-was" ] && cat "$1.fleet-was" > "$1"; }; then rm -f "$1.fleet-was"; else kept "$1"; fi
+  return $wrote
 }
-
-put() { [ -f "$2" ] || return 1; cat "$2" > "$1"; wrote=$?; rm -f "$2"; return $wrote; }
 has_block() { [ -f "$1" ] && awk -v m="$mark" 'open && $0 == "# /" m { found = 1; exit } $0 == "# " m { if ((getline n) > 0 && n == "## To-do in fleet") open = 1 } END { exit found ? 0 : 1 }' "$1"; }
 drop_block() { has_block "$1" || return 0; awk -v m="$mark" '
     function flush(   i) { for (i = 1; i <= nb; i++) print buf[i]; nb = 0; held = 0 }
@@ -69,8 +118,6 @@ codex_strip() { awk -v m="$mark" '
 top_block() { [ -f "$1" ] && codex_strip "$1" >/dev/null; }
 drop_top() { top_block "$1" || return 0; codex_strip "$1" > "$1.fleet"; put "$1" "$1.fleet" || { rm -f "$1.fleet"; return 1; }; }
 ours() { [ -f "$claude_rule" ] && [ "$(head -n 1 "$claude_rule")" = "<!-- $mark -->" ]; }
-top_key() { [ -f "$2" ] || return 1; grep -Eq "$1|\\\\[uU][0-9a-fA-F]{4}" "$2"; [ $? -ne 1 ]; }
-end_line() { [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ] && echo >> "$1"; true; }
 
 lock=$HOME/.fleet-todo.lock
 take() { ( set -C; echo $$ > "$1" ) 2>/dev/null; }
@@ -87,22 +134,29 @@ locked() {
   trap 'rm -f "$lock"' EXIT
   trap 'exit 1' INT TERM
 }
-block_of() { awk -v m="$mark" -v first="$2" '
-    $0 == "# " m { if ((getline n) > 0 && n == first) { on = 1; buf = n; next } if (on) buf = buf "\n" $0 "\n" n; next }
-    on && $0 == "# /" m { print buf; exit }
-    on { buf = buf "\n" $0 }' "$1"; }
-fresh() {
-  r=$(rule)
-  if [ -d "$HOME/.claude" ] && [ ! -f "$claude_rule" ]; then return 1; fi
-  if ours && [ "$(sed 1d "$claude_rule")" != "$r" ]; then return 1; fi
-  if [ -d "$HOME/.pi/agent" ] && { ! has_block "$pi_append" || [ "$(block_of "$pi_append" "## To-do in fleet")" != "$r" ]; }; then return 1; fi
-  if top_block "$codex_config" && [ "$(block_of "$codex_config" "developer_instructions = '''")" != "$(printf "developer_instructions = '''\n%s\n'''" "$r")" ]; then return 1; fi
-  if [ -f "$codex_config" ] && ! top_block "$codex_config" && ! top_key developer_instructions "$codex_config"; then return 1; fi
-  return 0
+status() { if [ -f "$tools" ]; then echo on; else echo off; fi; }
+
+unrule() {
+  if ours; then rm -f "$claude_rule"; fi
+  drop_block "$pi_append" || fail "fleet could not write $pi_append"
+  [ -f "$pi_append" ] && [ ! -s "$pi_append" ] && rm -f "$pi_append"
+  drop_top "$codex_config" || fail "fleet could not write $codex_config"
 }
 
-status() {
-  if ours || has_block "$pi_append" || top_block "$codex_config"; then echo on; else echo off; fi
+json_ok() {
+  if command -v node >/dev/null 2>&1; then node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$1" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$1" 2>/dev/null
+  else return 0; fi
+}
+
+# One line, tools = { ... }, can't be added to: Codex would refuse the file.
+tools_inline() { awk '/^[[:space:]]*\[/ { exit } /^[[:space:]]*["\047]?tools["\047]?[[:space:]]*=/ { found = 1; exit } END { exit found ? 0 : 1 }' "$1"; }
+
+# The entry counts once the file is read, not only in its text: a second "env" would lose to the first.
+json_has() {
+  if command -v node >/dev/null 2>&1; then node -e 'const [f, k, v] = process.argv.slice(1), s = JSON.parse(require("fs").readFileSync(f, "utf8"))[k]; process.exit((Array.isArray(s) ? s.includes(v) : ["1", "true"].includes(s?.[v])) ? 0 : 1)' "$1" "$2" "$3" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import json, sys; s = json.load(open(sys.argv[1])).get(sys.argv[2]); v = sys.argv[3]; sys.exit(0 if (v in s if isinstance(s, list) else (s or {}).get(v) in ("1", "true")) else 1)' "$1" "$2" "$3" 2>/dev/null
+  else [ "$(grep -c "\"$2\"[[:space:]]*:" "$1")" -eq 1 ]; fi
 }
 
 toml_ok() {
@@ -118,38 +172,231 @@ with open(sys.argv[1], "rb") as f:
 PY
 }
 
-install() {
-  [ -f "$db" ] || fail "fleet has not made its database yet; open fleet once and try again"
-  missed=""
-  wrote=0
-  if [ -d "$HOME/.claude" ]; then
-    if [ -f "$claude_rule" ] && ! ours; then missed="Claude Code already has its own $claude_rule: add the rule there yourself"
-    elif mkdir -p "$(dirname "$claude_rule")" && { echo "<!-- $mark -->"; rule; } > "$claude_rule"; then echo "Claude Code: on"; wrote=$((wrote + 1))
-    else missed="fleet could not write $claude_rule"; fi
+json_put() {
+  awk -v key="  \"$2\": " -v open="$3" -v shut="$4" -v entry="    $5" '
+    !done && ($0 == key open shut || $0 == key open shut ",") { tail = substr($0, length(key open shut) + 1); print key open; print entry; print "  " shut tail; done = 1; next }
+    !done && $0 == key open { print; if ((getline nxt) > 0) { print (substr(nxt, 1, 3) == "  " shut ? entry : entry ","); print nxt }; done = 1; next }
+    { print }
+    END { exit done ? 0 : 1 }' "$1"
+}
+
+json_key() {
+  awk -v key="  \"$2\": " -v open="$3" -v shut="$4" -v entry="    $5" '
+    NR == 1 && $0 == "{" { print; if ((getline nxt) > 0) { print key open; print entry; print "  " shut (nxt == "}" ? "" : ","); print nxt }; done = 1; next }
+    { print }
+    END { exit done ? 0 : 1 }' "$1"
+}
+
+json_drop() {
+  awk -v entry="    $2" -v key="  \"$3\": " -v open="$4" -v shut="$5" -v made="$6" '
+    function flush() { if (held != "") print held; held = "" }
+    $0 == entry "," { next }
+    $0 == entry { if (held ~ /,$/) { if ((getline nxt) > 0) { if (substr(nxt, 1, 3) == "  " shut) held = substr(held, 1, length(held) - 1); $0 = nxt } else next } else next }
+    held == key open && substr($0, 1, 3) == "  " shut { tail = substr($0, 4); held = ""; if (made == "new") { if (tail == "") drop_comma = 1; next } held = key open shut tail; next }
+    drop_comma && $0 == "}" && held ~ /,$/ { held = substr(held, 1, length(held) - 1) }
+    { flush(); held = $0 }
+    END { flush() }' "$1"
+}
+
+edit_json() {
+  file=$1; shift
+  "$@" > "$file.fleet" || { rm -f "$file.fleet"; return 1; }
+  if [ -n "$(tail -c1 "$file")" ]; then printf '%s' "$(cat "$file.fleet")" > "$file.fleet.end" && mv "$file.fleet.end" "$file.fleet"; fi
+  # Nothing of Fleet's left in it: done, even in a file that can't be written or read as JSON.
+  if [ -z "${expect:-}" ] && same "$file" "$file.fleet"; then rm -f "$file.fleet"; return 0; fi
+  json_ok "$file.fleet" && { [ -z "${expect:-}" ] || json_has "$file.fleet" "$section" "$expect"; } && put "$file" "$file.fleet" 2>/dev/null || { rm -f "$file.fleet"; return 1; }
+}
+
+note() { missed="${missed:+$missed; }$1"; }
+
+claude_on() {
+  [ -d "$claude_dir" ] || return 0
+  if [ ! -f "$claude_settings" ]; then
+    printf '{\n  "env": {\n    "%s": "1"\n  }\n}\n' "$claude_key" > "$claude_settings" && echo "claude file" >> "$tools.new" || note "fleet could not write $claude_settings"
+    return 0
   fi
-  if [ -d "$HOME/.pi/agent" ]; then
-    if drop_block "$pi_append" && end_line "$pi_append" && { echo "# $mark"; rule; echo "# /$mark"; } >> "$pi_append"; then echo "Pi: on"; wrote=$((wrote + 1))
-    else missed="${missed:+$missed; }fleet could not write $pi_append"; fi
+  if grep -q "\"$claude_key\"" "$claude_settings"; then
+    if json_has "$claude_settings" env "$claude_key"; then ready=1; else declined="set $claude_key to 1 in env in $claude_settings yourself"; fi
+    return 0
   fi
-  if [ -f "$codex_config" ]; then
-    codex_strip "$codex_config" > "$codex_config.mine"
-    if top_key developer_instructions "$codex_config.mine"; then rm -f "$codex_config.mine"; missed="${missed:+$missed; }Codex already has developer_instructions in $codex_config: add the rule there yourself"
-    elif ! { echo "# $mark"; printf "developer_instructions = '''\n"; rule; printf "'''\n"; echo "# /$mark"; cat "$codex_config.mine"; } > "$codex_config.fleet"; then rm -f "$codex_config.fleet" "$codex_config.mine"; missed="${missed:+$missed; }fleet could not write $codex_config"
-    elif ! toml_ok "$codex_config.fleet"; then rm -f "$codex_config.fleet" "$codex_config.mine"; missed="${missed:+$missed; }fleet left $codex_config as it was: the rule would not fit in it"
-    elif rm -f "$codex_config.mine" && put "$codex_config" "$codex_config.fleet"; then echo "Codex: on"; wrote=$((wrote + 1))
-    else missed="${missed:+$missed; }fleet could not write $codex_config"; fi
+  entry="\"$claude_key\": \"1\""
+  if grep -q '^  "env": ' "$claude_settings"; then made=key; how=json_put; else made=new; how=json_key; fi
+  section=env expect=$claude_key
+  if edit_json "$claude_settings" "$how" "$claude_settings" env "{" "}" "$entry"; then echo "claude $made" >> "$tools.new"
+  else note "add $claude_key=1 to env in $claude_settings yourself"; fi
+  expect=
+}
+
+pi_todo() {
+  for bin in "$(command -v pi 2>/dev/null)" "$HOME"/.local/share/mise/installs/pi/*/pi/pi; do
+    [ -n "$bin" ] && [ -e "$bin" ] || continue
+    while [ -L "$bin" ]; do link=$(readlink "$bin"); case $link in /*) bin=$link ;; *) bin=$(dirname "$bin")/$link ;; esac; done
+    real=$(cd "$(dirname "$bin")" 2>/dev/null && pwd -P) || continue
+    for dir in "$real" "$real/.." "$real/../lib/node_modules/@earendil-works/pi-coding-agent"; do
+      [ -f "$dir/examples/extensions/todo.ts" ] && { printf '%s' "$(cd "$dir" && pwd -P)/examples/extensions/todo.ts"; return 0; }
+    done
+  done
+  return 1
+}
+
+pi_on() {
+  [ -d "$HOME/.pi/agent" ] || return 0
+  todo=$(pi_todo) || { note "Pi's todo extension was not found"; return 0; }
+  if [ ! -f "$pi_settings" ]; then
+    printf '{\n  "extensions": [\n    "%s"\n  ]\n}\n' "$todo" > "$pi_settings" && echo "pi file $todo" >> "$tools.new" || note "fleet could not write $pi_settings"
+    return 0
   fi
-  [ -z "$missed" ] || fail "$missed; $me rule prints the rule"
-  [ "$wrote" -gt 0 ] || fail "found no Claude Code, Codex or Pi settings on this computer"
+  grep -q '/examples/extensions/todo\.ts"' "$pi_settings" && { ready=1; return 0; }
+  if grep -q '^  "extensions": ' "$pi_settings"; then made=key; how=json_put; else made=new; how=json_key; fi
+  section=extensions expect=$todo
+  if edit_json "$pi_settings" "$how" "$pi_settings" extensions "[" "]" "\"$todo\""; then echo "pi $made $todo" >> "$tools.new"
+  else note "add $todo to extensions in $pi_settings yourself"; fi
+  expect=
+}
+
+end_line_of() { [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ] && echo; true; }
+
+plan_refused() { awk '/^[[:space:]]*\[/ { own = /^[[:space:]]*\[tools\.update_plan\]/ } (own && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false/) || /^[^#]*update_plan[^,]*=[[:space:]]*false/ { found = 1; exit } END { exit found ? 0 : 1 }' "$1"; }
+
+codex_on() {
+  [ -f "$codex_config" ] || return 0
+  if grep -q 'update_plan' "$codex_config"; then
+    if plan_refused "$codex_config"; then declined="${declined:+$declined; }set enabled = true for update_plan in $codex_config yourself"; else ready=1; fi
+    return 0
+  fi
+  { cat "$codex_config"; end_line_of "$codex_config"; printf '%s\n[tools.update_plan]\nenabled = true\n%s\n' "$codex_open" "$codex_close"; } > "$codex_config.fleet"
+  if ! tools_inline "$codex_config" && toml_ok "$codex_config.fleet" && put "$codex_config" "$codex_config.fleet" 2>/dev/null; then echo "codex block" >> "$tools.new"
+  else rm -f "$codex_config.fleet"; note "add [tools.update_plan] enabled = true to $codex_config yourself"; fi
+}
+
+codex_off() {
+  [ -f "$codex_config" ] || return 0
+  awk -v open="$codex_open" -v shut="$codex_close" '
+    { line[NR] = $0 }
+    END { for (i = 1; i <= NR; i++) { if (line[i] == open && line[i + 1] == "[tools.update_plan]" && line[i + 2] == "enabled = true" && line[i + 3] == shut) { i += 3; continue } print line[i] } }' "$codex_config" > "$codex_config.fleet" || return 1
+  if same "$codex_config" "$codex_config.fleet"; then rm -f "$codex_config.fleet"; return 0; fi
+  put "$codex_config" "$codex_config.fleet" 2>/dev/null
+}
+
+# What could not be undone stays on record, so turning it off again tries again.
+left() { printf '%s\n' "$agent $made${path:+ $path}" >> "$tools.left"; note "fleet could not take its change out of $1: take it out yourself, then turn this off again"; }
+
+tools_off() {
+  [ -f "$tools" ] || return 0
+  missed=
+  rm -f "$tools.left"
+  while read -r agent made path; do
+    case $agent in
+      claude)
+        if [ "$made" = file ]; then [ "$(cat "$claude_settings" 2>/dev/null)" != "$(printf '{\n  "env": {\n    "%s": "1"\n  }\n}' "$claude_key")" ] || rm -f "$claude_settings"
+        elif [ -f "$claude_settings" ]; then edit_json "$claude_settings" json_drop "$claude_settings" "\"$claude_key\": \"1\"" env "{" "}" "$made"; fi || left "$claude_settings" ;;
+      pi)
+        if [ "$made" = file ]; then [ "$(cat "$pi_settings" 2>/dev/null)" != "$(printf '{\n  "extensions": [\n    "%s"\n  ]\n}' "$path")" ] || rm -f "$pi_settings"
+        elif [ -f "$pi_settings" ]; then edit_json "$pi_settings" json_drop "$pi_settings" "\"$path\"" extensions "[" "]" "$made"; fi || left "$pi_settings" ;;
+      codex) codex_off || left "$codex_config" ;;
+    esac
+  done < "$tools"
+  if [ -n "$missed" ]; then mv "$tools.left" "$tools"; fail "$missed"; fi
+  rm -f "$tools"
+}
+
+show() {
+  [ -f "$tools" ] && { echo on; return 0; }
+  mkdir -p "$(dirname "$tools")" || fail "fleet could not write $tools"
+  missed= ready= declined=
+  : > "$tools.new"
+  claude_on; pi_on; codex_on
+  # A tool you turned off yourself is left alone, and named only when no agent's plans are on.
+  if [ -n "$missed$declined" ] && [ -z "$ready" ] && [ ! -s "$tools.new" ]; then rm -f "$tools.new"; fail "$missed${missed:+${declined:+; }}$declined"; fi
+  mv "$tools.new" "$tools" || fail "fleet could not write $tools"
+  [ -z "$missed" ] || fail "$missed"
   echo on
 }
 
-uninstall() {
-  if ours; then rm -f "$claude_rule"; fi
-  drop_block "$pi_append" || fail "fleet could not write $pi_append"
-  [ -f "$pi_append" ] && [ ! -s "$pi_append" ] && rm -f "$pi_append"
-  drop_top "$codex_config" || fail "fleet could not write $codex_config"
+hide() {
+  unrule
+  tools_off
   echo off
+}
+
+pi_current() {
+  [ -f "$tools" ] && [ -f "$pi_settings" ] || return 0
+  awk '$1 == "pi" && $2 != "file" { sub(/^pi [a-z]+ /, ""); print }' "$tools" | while IFS= read -r old; do
+    [ -f "$old" ] && continue
+    todo=$(pi_todo) || continue
+    edit_json "$pi_settings" awk -v old="    \"$old\"" -v new="    \"$todo\"" '$0 == old { $0 = new } $0 == old "," { $0 = new "," } { print }' "$pi_settings" || continue
+    awk -v old="$old" -v new="$todo" '$1 == "pi" && substr($0, length($1 " " $2 " ") + 1) == old { $0 = $1 " " $2 " " new } { print }' "$tools" > "$tools.fleet" && put "$tools" "$tools.fleet"
+  done
+}
+
+refresh() {
+  pi_current
+  [ -f "$cleaned" ] && return 0
+  had=
+  if ours || has_block "$pi_append" || top_block "$codex_config"; then had=old; fi
+  unrule >/dev/null 2>&1 || return 0
+  mkdir -p "$(dirname "$cleaned")" && : > "$cleaned"
+  [ -n "$had" ] && show >/dev/null 2>&1
+  return 0
+}
+
+family() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { kids[$2] = kids[$2] " " $1 }
+    END { out = root; n = 1; todo[1] = root
+      while (n) { p = todo[n--]; m = split(kids[p], ks, " "); for (i = 1; i <= m; i++) { out = out " " ks[i]; todo[++n] = ks[i] } }
+      print out }'
+}
+
+last_lines() { tail -n 5; }
+
+header() { printf '\036%s\037%s\037%s\037%s\037%s\037%s\n' "$who" "$engine" "$project" "$folder" "$1" "$2"; }
+
+claude_plan() {
+  for p in $(family "$1"); do
+    f=$claude_dir/sessions/$p.json
+    [ -f "$f" ] || continue
+    sid=$(sed -n 's/.*"sessionId" *: *"\([A-Za-z0-9-]*\)".*/\1/p' "$f" | head -n 1)
+    [ -n "$sid" ] || continue
+    header "$sid" tasks
+    for t in "$claude_dir/tasks/$sid"/*.json; do [ -f "$t" ] && { printf '\035%s\n' "$(basename "$t")"; cat "$t"; echo; }; done
+    return 0
+  done
+}
+
+newest() {
+  find "$1" -name "$2" -mmin "-$3" 2>/dev/null | {
+    best=
+    while IFS= read -r f; do
+      first=$(head -n 1 "$f")
+      case $first in *"\"cwd\":\"$cwd\""*) ;; *) continue ;; esac
+      case $first in *'"subagent"'*) continue ;; esac
+      if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best=$f; fi
+    done
+    printf '%s' "$best"
+  }
+}
+
+engine_plan() {
+  f=$(newest "$1" "$2" "$minutes")
+  [ -n "$f" ] || return 0
+  s=$(basename "$f" .jsonl)
+  header "$s" "$engine"
+  tail -c "$window" "$f" | grep -E "$3" | "$4"
+}
+
+plan_of() {
+  engine=$1 who=$2 pid=$3 since=$4 cwd=$5
+  case $since in ''|*[!0-9]*) since=0 ;; esac
+  minutes=$(( ($(date +%s) - since) / 60 + 2 ))
+  here=$cwd
+  folder=$(spelled "$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$cwd")")
+  project=$(find_project) || project=
+  case $engine in
+    claude) case $pid in ''|*[!0-9]*) ;; *) claude_plan "$pid" ;; esac ;;
+    codex) engine_plan "$codex_sessions" 'rollout-*.jsonl' 'update_plan|plan_update' last_lines ;;
+    pi) engine_plan "$pi_sessions" '*.jsonl' '"name":"todo"|"toolName":"todo"' cat ;;
+  esac
 }
 
 case "$1" in
@@ -159,35 +406,40 @@ case "$1" in
     detail=$(one_line "$3")
     [ $# -eq 3 ] && [ -n "$text" ] && [ -n "$detail" ] || fail 'usage: fleet-todo add "<step>" "<detail>"'
     columns
-    p=$(project) || exit 1
+    p=$(find_project) || exit 1
+    top=$(spelled "$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$here")")
     id=$(new_id)
     card=$(hc get "$who" 2>/dev/null) || card=
-    sql "INSERT INTO todos(id,project,text,detail,created,by,by_since,by_name) SELECT $(q "$id"),$(q "$p"),$(q "$text"),$(q "$detail"),$(now),$(q "$who"),CASE WHEN json_valid(c) THEN json_extract(c,'\$.created_ms') END,CASE WHEN json_valid(c) THEN coalesce(nullif(json_extract(c,'\$.labels.\"fleet.shown\"'),''),nullif(json_extract(c,'\$.name'),''),nullif(json_extract(c,'\$.title'),'')) END FROM (SELECT $(q "$card") AS c);" || fail "cannot add the step"
+    sql "INSERT INTO todos(id,project,folder,text,detail,created,by,by_since,by_name) SELECT $(q "$id"),$(q "$p"),$(q "$top"),$(q "$text"),$(q "$detail"),$(now),$(q "$who"),CASE WHEN json_valid(c) THEN json_extract(c,'\$.created_ms') END,CASE WHEN json_valid(c) THEN coalesce(nullif(json_extract(c,'\$.labels.\"fleet.shown\"'),''),nullif(json_extract(c,'\$.name'),''),nullif(json_extract(c,'\$.title'),'')) END FROM (SELECT $(q "$card") AS c);" || fail "cannot add the step"
     echo "$id" ;;
   list)
     mine
     columns
-    p=$(find_project) || exit 1
-    [ -n "$p" ] || exit 0
-    sql -separator "$(printf '\t')" "SELECT id, CASE WHEN done_at IS NOT NULL THEN 'done' WHEN started_at IS NOT NULL THEN 'doing' ELSE 'next' END, text FROM todos WHERE project=$(q "$p") AND by=$(q "$who") ORDER BY created;" ;;
+    mine_here=$(steps_here) || exit 1
+    sql -separator "$(printf '\t')" "SELECT id, CASE WHEN done_at IS NOT NULL THEN 'done' WHEN started_at IS NOT NULL THEN 'doing' ELSE 'next' END, text FROM todos WHERE $mine_here ORDER BY created;" ;;
   start)
     mine
     [ -n "$2" ] || fail "usage: fleet-todo start <id>"
     columns
-    p=$(find_project) || exit 1
-    n=$(sql "UPDATE todos SET started_at=$(now) WHERE id=$(q "$2") AND project=$(q "$p") AND by=$(q "$who") AND done_at IS NULL; SELECT changes();") || fail "cannot start $2"
+    mine_here=$(steps_here) || exit 1
+    n=$(sql "UPDATE todos SET started_at=$(now) WHERE id=$(q "$2") AND $mine_here AND done_at IS NULL; SELECT changes();") || fail "cannot start $2"
     [ "$n" = 1 ] || fail "you have no open step $2 in this project" ;;
   done)
     mine
     [ -n "$2" ] || fail "usage: fleet-todo done <id>"
-    p=$(find_project) || exit 1
-    n=$(sql "UPDATE todos SET done_at=$(now) WHERE id=$(q "$2") AND project=$(q "$p") AND by=$(q "$who") AND done_at IS NULL; SELECT changes();") || fail "cannot close $2"
+    columns
+    mine_here=$(steps_here) || exit 1
+    n=$(sql "UPDATE todos SET done_at=$(now) WHERE id=$(q "$2") AND $mine_here AND done_at IS NULL; SELECT changes();") || fail "cannot close $2"
     [ "$n" = 1 ] || fail "you have no open step $2 in this project" ;;
-  rule) rule ;;
+  plans)
+    shift
+    [ $(($# % 5)) -eq 0 ] || fail 'usage: fleet-todo plans [<engine> <terminal> <pid> <since> <folder>]...'
+    [ $# -eq 0 ] || [ -f "$db" ] || fail "fleet has not made its database yet; open fleet once and try again"
+    while [ $# -ge 5 ]; do plan_of "$1" "$2" "$3" "$4" "$5"; shift 5; done ;;
   steps) echo "add start done list" ;;
-  refresh) locked || exit 0; [ "$(status)" = on ] || exit 0; fresh || install >/dev/null; exit 0 ;;
+  refresh) locked || exit 0; refresh; exit 0 ;;
   status) status ;;
-  install) locked || fail "another fleet is changing the rule; try again"; install ;;
-  uninstall) locked || fail "another fleet is changing the rule; try again"; uninstall ;;
-  *) fail 'usage: fleet-todo add "<step>" "<detail>" | start <id> | done <id> | list | rule' ;;
+  install) locked || fail "another fleet is changing the agents' settings; try again"; show ;;
+  uninstall) locked || fail "another fleet is changing the agents' settings; try again"; hide ;;
+  *) fail 'usage: fleet-todo add "<step>" "<detail>" | start <id> | done <id> | list | plans' ;;
 esac

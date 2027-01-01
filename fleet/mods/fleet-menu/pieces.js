@@ -15,13 +15,14 @@ const piece = (id, label, group, states, def, stops, job = null) => ({ id, label
 
 const PANELS = [
   ["files", "Files", "git"], ["insights", "Spend"], ["pr", "PR", "gh"], ["issues", "Tasks"], ["shipped", "Shipped", "gh"], ["caffeine", "Caffeine"], ["worktrees", "Worktrees", "git"],
-  ["ports", "Ports", "lsof"], ["containers", "Containers", "docker"], ["memory", "Memory", "ps"], ["look", "Images"], ["timeline", "Timeline"], ["sim", "Simulator"], ["dojo", "hjkl dōjō"],
+  ["ports", "Ports", "lsof"], ["containers", "Containers", "docker"], ["memory", "Memory", "ps"], ["look", "Images"], ["timeline", "Timeline"], ["snippets", "Snippets"], ["limits", "Limits"], ["sim", "Simulator"], ["dojo", "hjkl dōjō"],
 ];
 
 export const PIECES = [
   // Off: one tree of computers, projects and their agents, status on every row; Resume finds past conversations.
   piece("sidebar.switch", "Projects, Status, Threads", "Sidebar", SHOW, "hide", "draw"),
   piece("sidebar.activity", "What each agent is on", "Sidebar", SHOW, "show", "work", "ps"),
+  piece("sidebar.recap", "Where each session stands", "Sidebar", SHOW, "show", "draw"),
   piece("sidebar.time", "Time in its state", "Sidebar", SHOW, "show", "draw"),
   piece("sidebar.stale", "Grey out idle agents after", "Sidebar", STALE, "3h", "draw"),
   piece("sidebar.tasks", "Commands still running", "Sidebar", SHOW, "show", "work", "ps"),

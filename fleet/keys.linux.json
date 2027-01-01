@@ -107,6 +107,7 @@
     "ctrl-alt-cmd-7": "fleet-spaces.go-agent-7",
     "ctrl-alt-cmd-8": "fleet-spaces.go-agent-8",
     "ctrl-alt-cmd-9": "fleet-spaces.go-agent-9",
+    "ctrl-shift-k": "mod.open:fleet-goto",
     "ctrl-alt-<": "fleet-strip.scroll-left",
     "ctrl-alt->": "fleet-strip.scroll-right",
     "ctrl-_": "fleet-strip.fewer",
