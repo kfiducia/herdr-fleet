@@ -2,7 +2,7 @@
 // and Resume reads past conversations into rows it can filter and start.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { load, clone } from "./helpers.mjs";
+import { load, clone, temporary } from "./helpers.mjs";
 import { mergeKeys } from "../scripts/install.mjs";
 import { assertSecondInstallAddsNothing } from "./install-fixtures.mjs";
 
@@ -120,26 +120,24 @@ test("Resume adds conversations where the words were said after the ones named s
   assert.equal(found(rows, "dark", "/h", []).length, 2, "by the computer's name");
 });
 
-test("The search finds every word you or Claude said, in any message, and nothing a tool printed", async () => {
+test("The search finds every word you or Claude said, in any message, and nothing a tool printed", async (t) => {
   const { execFileSync } = await import("node:child_process");
-  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
   const { LIST_PY } = await list();
-  const home = mkdtempSync("/tmp/fleet-resume-"), dir = `${home}/.claude/projects/-w`;
-  try {
-    mkdirSync(dir, { recursive: true });
-    const user = (content) => JSON.stringify({ type: "user", cwd: "/w", message: { content } });
-    const claude = (text) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
-    const file = (id, ...lines) => writeFileSync(`${dir}/${id}.jsonl`, lines.join("\n"));
-    file("said", user("Fix the Überwachung"), claude("the Budget is \"done\""));
-    file("tool", user("hello"), user([{ type: "tool_result", content: "überwachung budget" }]));
-    file("half", user("only the budget"), JSON.stringify({ type: "user", message: "odd" }), '["type":"user"]', JSON.stringify([{ type: "user" }]));
-    const run = (q) => execFileSync("python3", ["-c", LIST_PY, home, "90", "200", q], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).id).sort();
-    assert.deepEqual(run("überwachung BUDGET"), ["said"]);
-    assert.deepEqual(run("budget"), ["half", "said"]);
-    assert.deepEqual(run("none"), [], "no title is not the word None");
-    assert.deepEqual(run('"done"'), ["said"], "a quote is escaped in the file");
-    assert.deepEqual(run("  "), ["half", "said", "tool"], "no words: the list");
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  const home = await temporary(t), dir = `${home}/.claude/projects/-w`;
+  mkdirSync(dir, { recursive: true });
+  const user = (content) => JSON.stringify({ type: "user", cwd: "/w", message: { content } });
+  const claude = (text) => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  const file = (id, ...lines) => writeFileSync(`${dir}/${id}.jsonl`, lines.join("\n"));
+  file("said", user("Fix the Überwachung"), claude("the Budget is \"done\""));
+  file("tool", user("hello"), user([{ type: "tool_result", content: "überwachung budget" }]));
+  file("half", user("only the budget"), JSON.stringify({ type: "user", message: "odd" }), '["type":"user"]', JSON.stringify([{ type: "user" }]));
+  const run = (q) => execFileSync("python3", ["-c", LIST_PY, home, "90", "200", q], { encoding: "utf8" }).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l).id).sort();
+  assert.deepEqual(run("überwachung BUDGET"), ["said"]);
+  assert.deepEqual(run("budget"), ["half", "said"]);
+  assert.deepEqual(run("none"), [], "no title is not the word None");
+  assert.deepEqual(run('"done"'), ["said"], "a quote is escaped in the file");
+  assert.deepEqual(run("  "), ["half", "said", "tool"], "no words: the list");
 });
 
 test("A computer is asked only for the words its own name does not answer, and a search cut short says so", async () => {

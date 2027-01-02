@@ -29,6 +29,17 @@ runs:
           # The tests start sqlite3 hundreds of times: the real one, not Chocolatey's shim in front of it.
           Add-Content $env:GITHUB_PATH "$env:ChocolateyInstall\lib\SQLite\tools"
         }
+    # Not from Git Bash: its tar reads C:\ as a host name, and it turns on privileges that ignore a denied delete.
+    # Git's bin has the bash the tests start, and no tar.
+    - name: Tests on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $env:PATH = "$env:ProgramFiles\Git\bin;$env:PATH"
+        $shard = @(if ($env:TEST_SHARD) { '--', "--test-shard=$env:TEST_SHARD" })
+        npm.cmd test @shard
+        exit $LASTEXITCODE
     - name: Tests
+      if: runner.os != 'Windows'
       shell: bash
       run: npm test ${TEST_SHARD:+-- --test-shard=$TEST_SHARD}
