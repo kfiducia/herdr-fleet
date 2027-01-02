@@ -1023,7 +1023,7 @@ export default class Spaces extends RetryingView {
   }
 
   visit(list = agents()) {
-    return Visits.keep(visited(Visits.now, list.find((a) => a.focused)?.address));
+    return Visits.keep(visited(Visits.now, this.openIn(list)?.address));
   }
 
   stepAgent(by) {
@@ -1069,7 +1069,7 @@ export default class Spaces extends RetryingView {
 
   besideAgent(by) {
     const order = this.agentOrder();
-    this.openAgent(order.find((a) => a.address === beside(order.map((x) => x.address), agents().find((a) => a.focused)?.address, by)));
+    this.openAgent(order.find((a) => a.address === beside(order.map((x) => x.address), this.openIn(agents())?.address, by)));
   }
 
   // A row that isn't there is nothing to do.
@@ -1098,6 +1098,14 @@ export default class Spaces extends RetryingView {
 
   openNow() {
     return openTerminal(focused(), panes(), shared("strip.state"));
+  }
+
+  // The open session among these agents: the one with the keyboard (a peeked sub-agent too), else the one on screen,
+  // and Herdr's own flag only where neither says.
+  openIn(list) {
+    const live = focused()?.terminal;
+    const open = live && list.some((a) => a.address === live) ? live : this.openNow();
+    return list.find((a) => (open ? a.address === open : a.focused)) ?? null;
   }
 
   needsList(t, queue, now) {
@@ -1666,7 +1674,12 @@ export default class Spaces extends RetryingView {
 
   // The done agent you are looking at stays in Done until you leave it.
   trackFocus(list = null) {
-    const address = list ? list.find((a) => a.focused)?.address : focused()?.terminal;
+    const live = focused()?.terminal;
+    // No terminal has the keyboard (a panel does): the look every 2 s says what is open, this one stays cheap.
+    if (!live && !list) return;
+    const address = live ?? this.openIn(list)?.address;
+    // It finished while you had it open, a panel holding the keyboard: it stays in Done too.
+    if (list && this.held && address === this.held.address && list.find((a) => a.address === address)?.status === "done") this.held.done = true;
     if ((address ?? null) === (this.held?.address ?? null)) return;
     const cur = (list ?? agents()).find((a) => a.address === address);
     this.held = cur ? { address, done: cur.status === "done" || this.lastSeen?.[address] === "done" } : null;
@@ -1724,12 +1737,18 @@ export default class Spaces extends RetryingView {
   // Each label goes once: `tidying` holds it until herdr-core echoes the change.
   tidyLabels(list, now, terms) {
     this.tidying ??= new Map();
+    const open = this.openIn(list);
+    // Seen only with Herdr in front: what arrives while you are in another app keeps its marks until you are back.
+    const seen = window()?.active === true ? open : null;
+    // Opening a session clears its Unread. One set by hand while it is open (no sender) stays until you leave and come back.
+    if (open?.address !== this.opened?.address) this.opened = open && { address: open.address, clears: true };
     for (const a of list) {
       const k = terms.get(a.address), l = k?.labels ?? {};
       const drop = (key) => { const id = `${a.address}:${key}`; if (now - (this.tidying.get(id) ?? 0) < 3000) return; this.tidying.set(id, now); label(a.address, key); };
-      if (a.focused && isUnread(l)) drop(UNREAD_LABEL);
-      if (a.focused && l[FROM_LABEL]) drop(FROM_LABEL);
-      if (a.focused && woke({ labels: l }, now)) drop(SNOOZE_LABEL);
+      if (a === open) this.opened.clears = l[FROM_LABEL] ? true : this.opened.clears && isUnread(l);
+      if (a === seen && isUnread(l) && this.opened.clears) drop(UNREAD_LABEL);
+      if (a === seen && l[FROM_LABEL]) drop(FROM_LABEL);
+      if (a === seen && woke({ labels: l }, now)) drop(SNOOZE_LABEL);
       if (backFromSettled({ ...a, labels: l, turn: k?.turn })) drop(SETTLED_LABEL);
       // Fleet: "safe to close" lasts only while it stays parked: a message, a turn or Unpark ends it.
       if (l[CLOSABLE_LABEL] && !l[PARK_LABEL] && !isParked({ ...a, labels: l, turn: k?.turn }, now)) drop(CLOSABLE_LABEL);
@@ -1742,7 +1761,7 @@ export default class Spaces extends RetryingView {
         }
       }
       // Fleet: idle long enough, it parks itself, exactly as Park in its menu does.
-      if (autoParkDue(a, k, now, AUTO_PARK[this.autoPark ?? AUTO_PARK_DEFAULT]?.ms ?? 0)) {
+      if (a !== open && autoParkDue(a, k, now, AUTO_PARK[this.autoPark ?? AUTO_PARK_DEFAULT]?.ms ?? 0)) {
         const id = `${a.address}:park`;
         if (now - (this.tidying.get(id) ?? 0) >= 3000) { this.tidying.set(id, now); label(a.address, SETTLED_LABEL, `${now}:${k?.turn ?? 0}`); }
       }

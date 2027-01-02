@@ -9,20 +9,22 @@ import { load, clone } from "./helpers.mjs";
 const project = (id, tabs, machine = null) => ({ id, name: id, folder: `/work/${id}`, machine, active: id === "one", tabs: tabs.map((tab) => ({ id: tab })) });
 const agent = (address, space, tab, extra = {}) => ({ address, pane: `p-${address}`, tab, space, space_name: space, status: "idle", program: { agent: true, name: "Claude Code" }, title: address, seq: 1, ...extra });
 
-async function sidebar(agents, { collapsed = false, folded = [], view = "spaces", spaces = [project("one", ["t1", "t2"]), project("two", ["t3"])] } = {}) {
-  const state = { agents, calls: [] };
+// `strip`: as the strip draws them, where Herdr names the terminal on screen and no agent says it is focused.
+async function sidebar(agents, { strip = false, collapsed = false, folded = [], view = "spaces", spaces = [project("one", ["t1", "t2"]), project("two", ["t3"])] } = {}) {
+  const state = { agents, calls: [], open: null };
   const { Spaces } = await loadSidebar(recorder().host, {
     shared: (key) => (key === "sidebar.collapsed" ? collapsed : null),
     spaces: () => spaces, agents: () => state.agents,
     machines: () => [{ name: null, layout: "ready" }, { name: "m2", layout: "ready" }], run: (cmd, args) => state.calls.push([cmd, clone(args ?? null)]),
     window: () => ({ platform: "macos", active: true }),
-    focused: () => ({ terminal: state.agents.find((a) => a.focused)?.address ?? null }),
+    focused: () => (strip ? { tab: state.agents.find((a) => a.address === state.open)?.tab, pane: null, terminal: state.open } : { terminal: state.agents.find((a) => a.focused)?.address ?? null }),
+    ...(strip ? { panes: () => state.agents.map((a) => ({ pane: a.pane, terminal: a.address, tab: a.tab })) } : {}),
   });
   const mount = () => Object.assign(new Spaces(), mountedState({ shown: new Set(spaces.map((s) => s.id)), agentsFolded: new Set(folded), view }));
   const s = { view: mount(), state };
   const cx = { notify() {}, stop_propagation() {}, timer: { after() {} } };
   // Focus moves and the sidebar's focus watch sees it; nothing is drawn.
-  s.focus = (address) => { state.agents = state.agents.map((a) => ({ ...a, focused: a.address === address })); s.view.trackFocus(); };
+  s.focus = (address) => { state.open = address; state.agents = state.agents.map((a) => ({ ...a, focused: !strip && a.address === address })); s.view.trackFocus(); };
   s.press = (command) => {
     const before = state.calls.length;
     s.view.command(command, cx);
@@ -67,6 +69,30 @@ test("Cmd+Shift+Up and Down go to the agent above and below in the sidebar, acro
   assert.deepEqual(s.press("agent-down"), [], "the last row stays where it is");
   upTwiceTo(s, "x");
   assert.deepEqual(s.press("agent-up"), [], "the first row stays where it is");
+});
+
+// Drawn by the strip, x opened and then y.
+const inStrip = async () => {
+  const s = await sidebar(three(), { strip: true });
+  s.focus("x");
+  s.focus("y");
+  return s;
+};
+
+test("Up and down start from the open session when Herdr names only its terminal", async () => {
+  const s = await inStrip();
+  assert.equal(s.state.agents.some((a) => a.focused), false, "no agent says it is focused");
+  assert.deepEqual(s.view.openIn(s.state.agents).address, "y");
+  const sent = (command) => { const before = s.state.calls.length; s.view.command(command, { notify() {}, stop_propagation() {}, timer: { after() {} } }); return s.state.calls.slice(before); };
+  assert.deepEqual(sent("agent-down"), [["pane.focus", { pane: "p-z" }]]);
+  s.focus("y");
+  assert.deepEqual(sent("agent-up"), [["pane.focus", { pane: "p-x" }]]);
+});
+
+test("Back counts a session just opened in the strip, before the sidebar's next look at it", async () => {
+  const s = await inStrip();
+  s.state.open = "z";
+  assert.deepEqual(s.press("agent-back"), [["pane.focus", { pane: "p-y" }]]);
 });
 
 test("Back and forward walk the agents visited: on 1, a jump to 8, Left goes back to 1 and Right forward to 8", async () => {
