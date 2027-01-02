@@ -47,7 +47,7 @@ Brings in Kanso 4.3.0 to 4.5.1. Kanso 4.5.2 is left out: its new Sleep keeps a C
 ### Fixed
 
 - The sidebar shows which session is open: its row has the selection's background and a bar in the accent colour, under its project and in Needs you, even while it waits for you. When its computer is folded, the computer's row is highlighted. The header above a session says the session's name instead of the program's.
-- The session you have open loses its Unread and "Message from" marks, never parks itself, and is where the keys to the session above, below, back and forward start from. Before, a session drawn in the strip could miss all of these.
+- The session you have open loses its Unread and "Message from" marks while Herdr is in front, does not park itself on the computer where it is open, and is where the keys to the session above, below, back and forward start from. Before, a session drawn in the strip could miss all of these. Mark unread on the open session keeps the mark until you leave it and come back.
 - An update no longer stops because this computer was busy: a panel Herdr cut off while checking it is checked again, up to five times. When a panel really does not load, the message gives Herdr's reason instead of a folder path.
 - Picking a conversation from a project's Resume opens its tab even when the computer takes a moment to answer: the menu stays until it opens. Before, the menu could close first and nothing opened.
 - Tasks opens in a project with many saved steps instead of failing with "This view could not be re-rendered". Long lists of plans and steps show a page at a time, and an earlier plan's steps are read when you open it.
