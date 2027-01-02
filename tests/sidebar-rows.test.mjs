@@ -5,9 +5,9 @@ import {
   pullKey, pullLabel, pullCommand, refusalLine,
   aheadOpen, gitControls, runPull, fetchCommand, saidLine, canWake, enterOpens,
   gitTask, behindTip, aheadTip, foldTail, sectionMarkOf, sectionCount, rowDirectory, untilWord, readWord,
-  threadWord, threadActions, noProjectsOn, sortOf,
+  threadWord, threadActions, noProjectsOn, sortOf, openTerminal,
 } from "../fleet/mods/fleet-spaces/sidebar-rows.js";
-import { load, failure } from "./helpers.mjs";
+import { load, failure, gpuiHost, CHROME_NIGHT, find, all, calls, arg } from "./helpers.mjs";
 
 const place = { cwd: "/work/app", on: "dark", key: "[dark]" };
 const git = { branch: "feat", ahead: 2, behind: 3 };
@@ -168,3 +168,26 @@ test("the sort of each view is known, and away from its default it is not the qu
   });
 });
 
+
+test("The open session is the terminal with the keyboard, even when Herdr names no pane, else the one its tab remembers", () => {
+  const panes = [{ pane: "p1", terminal: "t1", tab: "a" }, { pane: "p2", terminal: "t2", tab: "a" }, { pane: "p3", terminal: "t3", tab: "b" }];
+  const strip = { a: { focus: "p2" }, b: { focus: "gone" } };
+  assert.equal(openTerminal({ tab: "a", pane: null, terminal: "t1" }, panes, strip), "t1", "the strip draws it: no pane is named");
+  assert.equal(openTerminal({ tab: "a", pane: null, terminal: null }, panes, strip), "t2", "a panel has the keyboard");
+  assert.equal(openTerminal({ tab: "b", pane: null, terminal: null }, panes, strip), null, "a remembered pane that closed opens nothing");
+  assert.equal(openTerminal({ tab: "a", terminal: null }, panes, null), null);
+  assert.equal(openTerminal(null, panes, strip), null);
+});
+
+test("The open session's row in Needs you wears the selection and its accent bar instead of the red wash", async () => {
+  const { queueInline, tokens } = await load("fleet-spaces/needs-you-view.js", ["queueInline", "tokens"], gpuiHost());
+  const row = (address) => ({ address, name: address, project: "app", status: "blocked", at: 0 });
+  const root = queueInline(CHROME_NIGHT, { rows: [row("t1"), row("t2")] }, (r) => ({ go() {}, selected: false, current: r.address === "t1" }), () => "1m");
+  const c = tokens(CHROME_NIGHT);
+  const drawn = (id) => find(root, (el) => el.tag === `needs-you-inline-${id}`);
+  const bar = (el) => all(el, (x) => calls(x, "absolute").length > 0 && arg(x, "bg") === c.accent);
+  assert.equal(arg(drawn("t1"), "bg"), c.selected);
+  assert.equal(bar(drawn("t1")).length, 1);
+  assert.notEqual(arg(drawn("t2"), "bg"), c.selected);
+  assert.equal(bar(drawn("t2")).length, 0);
+});

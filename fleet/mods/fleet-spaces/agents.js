@@ -22,8 +22,11 @@ export const FOLD_MS = GLIDE.duration + 40; // rows stay drawn this long after a
 
 // Drawn before the rows so they sit on top, where a row's ground is: the gutter less the row's own padding from each side seen.
 const GROUND = SIDEBAR.gutter - G.sm;
-export function pill(id, y, h, color) {
+// Fleet: the open session's accent bar, down the left edge of its ground.
+export const openBar = (color) => div().absolute().left(0).top(G.xs).bottom(G.xs).w(G.hair).rounded(R.control).bg(color);
+export function pill(id, y, h, color, bar = null) {
   return sidebarSides(div().id(id).absolute(), GROUND, ["left", "right"]).top(y).h(h).rounded(R.control).bg(color)
+    .when(Boolean(bar), (el) => el.child(openBar(bar)))
     .transition("top", GLIDE).transition("height", GLIDE);
 }
 

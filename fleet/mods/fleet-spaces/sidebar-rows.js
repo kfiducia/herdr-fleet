@@ -60,6 +60,15 @@ export async function runPull(exec, notify, place, { tell = false, fetch = false
 }
 const folderOf = (folder) => String(folder ?? "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 
+// Fleet: the session on screen. Herdr names no pane for a terminal the strip draws, so an agent's own `focused` can miss it;
+// while a panel or the sidebar has the keyboard, it is the pane the strip remembers for the tab.
+export function openTerminal(focus, panes, strip) {
+  if (!focus) return null;
+  const here = (panes ?? []).filter((p) => p.tab === focus.tab && p.terminal);
+  const live = here.find((p) => p.terminal === focus.terminal);
+  return (live ?? here.find((p) => p.pane === strip?.[focus.tab]?.focus))?.terminal ?? null;
+}
+
 export const canWake = (row, reachable = true) => Boolean(row?.asleep) && reachable !== false;
 
 export function enterOpens(row) {
