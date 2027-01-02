@@ -56,7 +56,7 @@ const STAY_TRIES = 5;
 import { SharedEdits, groupsOf } from "./shared-edits.js";
 import { tile } from "./tile.js";
 import { views, viewSwitch } from "./view-switch.js";
-import { pullKey, runPull, canWake, enterOpens, sectionMarkOf, sectionCount, rowDirectory, unnamedComputer, threadWord, threadActions, noProjectsOn, sortOf, foldTail, readWord } from "./sidebar-rows.js";
+import { pullKey, runPull, canWake, enterOpens, sectionMarkOf, sectionCount, rowDirectory, unnamedComputer, threadWord, threadActions, noProjectsOn, sortOf, foldTail, readWord, openTerminal } from "./sidebar-rows.js";
 import { DIALOG, H, G, T, R, W, SIDEBAR, GLIDE, OPACITY, TINT, ARM_MS, alpha, sidebarSides, tokens } from "./ui.js";
 import { ELBOW } from "./ui-row.js";
 import { button, Armed } from "./ui-button.js";
@@ -1096,10 +1096,14 @@ export default class Spaces extends RetryingView {
     return { title: (name) => this.names.title(name), retry: (name, cx) => this.retryMachine(name, cx) };
   }
 
+  openNow() {
+    return openTerminal(focused(), panes(), shared("strip.state"));
+  }
+
   needsList(t, queue, now) {
     return queueList(t, queue, (row) => {
       const go = (cx) => this.jumpNeeds(row, cx);
-      return { go, selected: this.navMark(`agent:${row.address}`, go), recap: this.recapFor(row) };
+      return { go, selected: this.navMark(`agent:${row.address}`, go), current: row.address === this.openNow(), recap: this.recapFor(row) };
     }, (row) => duration(Math.max(0, now - row.at)), this.needsScroll, this.computerActs());
   }
 
@@ -1107,7 +1111,7 @@ export default class Spaces extends RetryingView {
   needsInline(t, queue, now) {
     return queueInline(t, queue, (row) => {
       const go = (cx) => this.jumpNeeds(row, cx);
-      return { go, selected: this.navMark(`needs:${row.address}`, go) };
+      return { go, selected: this.navMark(`needs:${row.address}`, go), current: row.address === this.openNow() };
     }, (row) => duration(Math.max(0, now - row.at)));
   }
 
@@ -2954,11 +2958,11 @@ export default class Spaces extends RetryingView {
   }
 
   listed(ps, sp, terms) {
-    const byAddress = new Map(terms.map((k) => [k.address, k]));
+    const byAddress = new Map(terms.map((k) => [k.address, k])), open = this.openNow();
     return withLimits(withNeeds(visibleAgents(withTerminals(withAsks(agents(), terms), ps, sp), this.offNames()).map((a) => {
       const k = byAddress.get(a.address), l = k?.labels, pin = l?.[PIN_LABEL];
       // The core's own record names a terminal when its pane can't: what runs in front, how it started, where.
-      return { ...a, fg: k?.foreground ?? null, argv: k?.argv ?? null, coreCwd: k?.cwd ?? null, parent: k?.parent ?? null, labels: l ?? {}, turn: k?.turn ?? 0, msg: a.ask?.text ?? k?.report?.msg ?? null, progress: k?.report?.progress ?? null, name: l?.[NAME_LABEL] || undefined, pin: pin != null && pin !== "" && !Number.isNaN(Number(pin)) ? Number(pin) : null };
+      return { ...a, focused: open ? a.address === open : a.focused, fg: k?.foreground ?? null, argv: k?.argv ?? null, coreCwd: k?.cwd ?? null, parent: k?.parent ?? null, labels: l ?? {}, turn: k?.turn ?? 0, msg: a.ask?.text ?? k?.report?.msg ?? null, progress: k?.report?.progress ?? null, name: l?.[NAME_LABEL] || undefined, pin: pin != null && pin !== "" && !Number.isNaN(Number(pin)) ? Number(pin) : null };
     }), terms, checksOn()), terms);
   }
 
@@ -3289,7 +3293,7 @@ export default class Spaces extends RetryingView {
 
   // A computer: the computer row composition; what is wrong is its one button, its tools show under the pointer or the keyboard.
   // Each tool it shows is a keyboard stop after the row's, and Enter on one runs its press.
-  machineHead(m, phase, t, c, collapsed, folded, tail = null) {
+  machineHead(m, phase, t, c, collapsed, folded, tail = null, current = false) {
     if (collapsed) return this.machineTile(m, phase, c);
     const { key, title } = this.machineWords(m);
     const syncing = Boolean(m) && phase === "connected" && peerOn(this.sync.config, m);
@@ -3312,7 +3316,7 @@ export default class Spaces extends RetryingView {
     const tools = computerTools(look).map((tool) => tool.icon);
     const rings = tools.map((name) => this.navMark(machineStop(m, name), acts[name]));
     return computerRow({
-      ...look, word: cannot ? "Sync can't run" : null, tip: hint || (cannot ? sync.tip : null), lit: tools[rings.indexOf(true)] ?? null,
+      ...look, current, word: cannot ? "Sync can't run" : null, tip: hint || (cannot ? sync.tip : null), lit: tools[rings.indexOf(true)] ?? null,
       status: tail?.mark ?? "none", count: folded ? (tail?.count ?? 0) : 0,
     })(`machine-${key}`, c, {
       on: Object.fromEntries(tools.map((name) => [name, acts[name]])),
@@ -3332,7 +3336,8 @@ export default class Spaces extends RetryingView {
     // Folded: the most urgent mark of its sessions and how many projects.
     const tail = folded ? { mark: foldTail(false, mine.flatMap((r) => (ctx.rowsBy.get(r.w.id) ?? []).map((a) => a.status))).mark, count: mine.filter((r) => !r.follows).length + this.closedOn(m, ctx).length } : null;
     // Open, each computer after the first opens its own group, wider apart than the projects in it; the first sits right under the switch.
-    const head = item(this.machineHead(m, phase, t, c, collapsed, folded, tail), collapsed ? SIDEBAR.railRow : H.line);
+    const current = folded && mine.some((r) => r.w.active);
+    const head = item(this.machineHead(m, phase, t, c, collapsed, folded, tail, current), collapsed ? SIDEBAR.railRow : H.line);
     const heads = collapsed || first ? [head] : [lift(SIDEBAR.computerGap), head];
     if (phase === "loading" && !collapsed) return [...heads, loadingRow(m)];
     // Unreachable: its projects as last read, dim, with when.
@@ -4020,7 +4025,7 @@ export default class Spaces extends RetryingView {
     }
     const pills = collapsed ? [] : [
       ...(space ? [pill("pill-space", space.y, space.h, tokens(t).w12)] : []),
-      ...(agent ? [pill(`pill-agent-${view}`, agent.y, agent.h, tokens(t).w7)] : []),
+      ...(agent ? [pill(`pill-agent-${view}`, agent.y, agent.h, tokens(t).w12, tokens(t).accent)] : []),
     ];
     // Named, so its scroll position survives every redraw (an unnamed one is placed anew and starts at the top).
     // Open, its sides are the sidebar's gutter: each row's ground reaches out past it by the row's own padding, its content stays on it.

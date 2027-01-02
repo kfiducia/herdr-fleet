@@ -9,7 +9,7 @@ import { GIT_READ } from "./platform-command.js";
 import { h_flex, v_flex, HoverCard, Popover } from "gpui-base";
 import { spaces, panes, agents, terminals, machines, focused, layout, run, hc, shared, setShared, theme, nextCommand, props, openOverlay, home, exec, notify, window } from "herdr";
 import { parkedNow, SETTLED_LABEL, SNOOZE_LABEL } from "./term-labels.js";
-import { programIcon, givenNames, nameOf, NAME_LABEL } from "./marks.js";
+import { programIcon, givenNames, nameOf, shownName, NAME_LABEL } from "./marks.js";
 import { STRIP_INTENT, isFleetTree, walkLayout, paintLayout, changeLayout, commitLayout } from "./layout.js";
 import { tryOr, readCommands, pad2 } from "./pure.js";
 import { shortFolder } from "./folder.js";
@@ -609,7 +609,7 @@ export default class Strip extends View {
     const pane = p.pane, st = p.status;
     const given = givenNames();
     const agent = Boolean(p.program?.agent || st);
-    const name = paneLabel({ agent, cwd: p.cwd, given: given.get(p.terminal), name: nameOf(p, given) });
+    const name = paneLabel({ agent, cwd: p.cwd, given: given.get(p.terminal), name: agent ? shownName(p.terminal, p) : nameOf(p, given) });
     const strip = Boolean(props()?.strip);
     const on = this.isSelected(p, strip);
     const drag = strip ? shared("strip.drag") : null;
