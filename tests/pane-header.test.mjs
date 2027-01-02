@@ -101,7 +101,7 @@ async function header({ pane: over = {}, space: room = {}, store: kept = {}, com
     program: { agent: true, shell: false, name: "Claude Code", icon: null }, ...over };
   const { Strip, tokens, mix, OPACITY } = await load("fleet-strip/main.js", ["Strip", "tokens", "mix", "OPACITY"], {
     ...gpuiHost(), Popover: { new: (id) => chain(id) }, HoverCard: { new: (id) => chain(id) },
-    InputState: { new: fieldWith },
+    InputState: { new: (options) => { const on = {}; return { ...fieldWith(options), fired: on, on: (name, handler) => { on[name] = handler; } }; } },
     theme: () => night, props: () => ({ pane: "p1", strip: true }), panes: () => [pane], agents: () => [], focused: () => null,
     spaces: () => [{ id: "s1", folder: "/repo", branch: "main", machine: null, tabs: [{ id: "t1" }], ...room }], machines: () => computers,
     home: () => "/home/me", terminals: () => terms, shared: (key) => store[key] ?? null, setShared: (key, value) => { store[key] = value; },
@@ -271,9 +271,20 @@ test("a column's top pane shows the key that goes to that column, while the tab 
   assert.ok(hinted > plain, "the hint's width counts before anything folds");
 });
 
-test("An agent's header says its session's name as the sidebar does, and a name you gave wins", async () => {
+test("An agent's header says its session's name, and a name you gave wins", async () => {
   const named = async (labels) => texts((await header({ terms: [{ address: "t1", labels }] })).view.render());
   assert.ok((await named({ "fleet.shown": "Fix the pill" })).includes("Fix the pill"));
   assert.ok((await named({ "fleet.shown": "Fix the pill", "fleet.name": "Mine" })).includes("Mine"));
   assert.ok((await named({})).includes("Claude Code"), "no name yet: the program's");
+});
+
+test("Leaving the name field untouched saves nothing, even when the name is longer than the field holds", async () => {
+  const long = "Investigate why the sidebar does not highlight the open session";
+  const head = await header({ terms: [{ address: "t1", labels: { "fleet.shown": long } }] });
+  leftDown(head.view.render())({ click_count: 2, position: { x: 0, y: 0 }, modifiers: {} }, head.cx);
+  const field = head.view.renaming;
+  assert.ok(field.value().length < long.length, "the field cuts it");
+  field.state.fired.blur({}, head.cx);
+  assert.equal(head.view.renaming, null);
+  assert.deepEqual(head.labels, []);
 });

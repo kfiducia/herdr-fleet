@@ -1101,17 +1101,19 @@ export default class Spaces extends RetryingView {
   }
 
   needsList(t, queue, now) {
+    const open = this.openNow();
     return queueList(t, queue, (row) => {
       const go = (cx) => this.jumpNeeds(row, cx);
-      return { go, selected: this.navMark(`agent:${row.address}`, go), current: row.address === this.openNow(), recap: this.recapFor(row) };
+      return { go, selected: this.navMark(`agent:${row.address}`, go), current: row.address === open, recap: this.recapFor(row) };
     }, (row) => duration(Math.max(0, now - row.at)), this.needsScroll, this.computerActs());
   }
 
   // Open, the agents waiting on you sit above the tree; the tree keeps their rows too.
   needsInline(t, queue, now) {
+    const open = this.openNow();
     return queueInline(t, queue, (row) => {
       const go = (cx) => this.jumpNeeds(row, cx);
-      return { go, selected: this.navMark(`needs:${row.address}`, go), current: row.address === this.openNow() };
+      return { go, selected: this.navMark(`needs:${row.address}`, go), current: row.address === open };
     }, (row) => duration(Math.max(0, now - row.at)));
   }
 
@@ -3428,7 +3430,7 @@ export default class Spaces extends RetryingView {
     const asleep = Boolean(group);
     // Shown, a settled tab comes back without its agents: a project whose every tab sleeps wakes from its menu.
     const away = asleep && (w.tabs ?? []).every((tb) => tb.settled);
-    const focus = this.navMark(`space:${w.id}`, (cx) => this.openSpace(w, group, on, away, mine, cx), on && !mine.some((a) => a.focused));
+    const focus = this.navMark(`space:${w.id}`, (cx) => this.openSpace(w, group, on, away, mine, cx), on && (this.agentsFolded.has(w.id) || !mine.some((a) => a.focused)));
     const git = g && !asleep && shown("sidebar.git", true, pieces(shared)) ? gitFacts(g, tree, w.name, place, this.pulling) : { sync: [] };
     // Folded, the most urgent mark and how many; a project that sleeps whole, the moon and how many sleep.
     // Unfolded too, the space carries its most urgent mark: the tree shows status without a view of its own.

@@ -396,9 +396,11 @@ export default class Strip extends View {
   // Double-click renames in place; Enter or leaving the field keeps the name, Escape drops it, empty gives the program's name back.
   startRename(p, shown, cx) {
     const text = new TextField({ value: shown }, { limit: NAME_LIMIT });
-    text.set_selected_range({ start: 0, end: shown.length });
-    text.on("submit", (_e, cx) => this.endRename(p, shown, cx, true));
-    text.on("blur", (_e, cx) => this.endRename(p, shown, cx, true));
+    // The field cuts a long name: what it starts with is what leaving it untouched must not save.
+    const start = text.value().trim();
+    text.set_selected_range({ start: 0, end: start.length });
+    text.on("submit", (_e, cx) => this.endRename(p, start, cx, true));
+    text.on("blur", (_e, cx) => this.endRename(p, start, cx, true));
     this.renaming = text;
     text.focus();
     cx.timer.after(0, () => this.renaming?.focus());

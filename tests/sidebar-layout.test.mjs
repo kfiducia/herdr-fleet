@@ -31,16 +31,17 @@ const TERMINALS = [
 const dark = { name: "dark", target: "dark.example", via: "", session: "", temporary: false, state: "connected" };
 const cold = { name: "cold", target: "cold.example", via: "", session: "", temporary: false };
 
-async function sidebar({ kbd = false, navKey = null, hoverSpace = null, hoverMachine = null, before = () => {}, keys = null, run = null } = {}) {
+async function sidebar({ kbd = false, navKey = null, hoverSpace = null, hoverMachine = null, before = () => {}, keys = null, run = null, over = {}, own: kept = {} } = {}) {
   const { Spaces } = await loadSidebar(host(), {
     ...world(SPACES, AGENTS, PANES, TERMINALS),
     ...(keys ? { keys: () => keys } : {}),
     ...(run ? { run } : {}),
+    ...over,
     machines: () => [{ name: null, layout: "ready" }, { name: "dark", layout: "ready" }, { name: "cold", layout: "ready" }],
   });
   const view = withParts(Object.assign(new Spaces(), mountedState({
     shown: new Set(SPACES.map((w) => w.id)), machines: [dark], parked: [cold], asleepOpen: new Set(["asleep:all"]),
-    kbd, navKey, hoverSpace, hoverMachine, handle: { is_focused: () => kbd, focus() {} },
+    kbd, navKey, hoverSpace, hoverMachine, handle: { is_focused: () => kbd, focus() {} }, ...kept,
   })));
   before(view);
   return { view, root: view.render() };
@@ -217,4 +218,36 @@ test("j walks computers, projects, sessions, sub-sessions and asleep rows in the
   const seen = [view.navKey];
   for (let i = 1; i < view.nav.length; i++) { view.listKeyDown({ key: "j", modifiers: {} }, cx); seen.push(view.navKey); }
   assert.deepEqual(seen, clone(view.nav.map((n) => n.key)), "j goes down that path one row at a time");
+});
+
+// Herdr names only the terminal of a session the strip draws: no agent says it is focused.
+const onScreen = (terminal, tab, space) => ({ focused: () => ({ space, tab, pane: null, terminal, shown: null }) });
+const barsOf = (el, accent) => nodes(el).filter((kid) => kid.calls.some((call) => call[0] === "absolute") && last(kid, ["bg"]) === accent);
+
+test("The open session is marked in the real sidebar from its terminal alone: its pill, its row in Needs you, or its folded computer", async () => {
+  const { tokens } = await load("fleet-panel/ui.js", ["tokens"], {});
+  const c = tokens(SIDEBAR_THEME);
+  const waiting = AGENTS.map((a) => ({ ...a, status: "blocked" }));
+  const { root } = await sidebar({ over: { ...onScreen("t0", "tb0", "sp1"), agents: () => waiting, shared: (key) => (key === "fleet.pieces" ? { "sidebar.switch": "hide", "sidebar.needs": "show" } : null) } });
+  const pill = byId(root, "pill-agent-spaces");
+  assert.ok(pill, "its row under the project has the pill");
+  assert.equal(barsOf(pill, c.accent).length, 1, "with the accent bar");
+  assert.equal(last(byId(root, "needs-you-inline-t0"), ["bg"]), c.selected);
+  assert.notEqual(last(byId(root, "needs-you-inline-t9"), ["bg"]), c.selected);
+
+  const remote = SPACES.map((w) => ({ ...w, active: w.id === "sp3" }));
+  const away = await sidebar({ over: { ...onScreen("dark/t5", "tb3", "sp3"), spaces: () => remote }, own: { folded: new Set(["dark"]) } });
+  assert.equal(last(byId(away.root, "machine-dark"), ["bg"]), c.selected);
+  assert.notEqual(last(byId((await sidebar({ own: { folded: new Set(["dark"]) } })).root, "machine-dark"), ["bg"]), c.selected);
+});
+
+test("The keyboard enters on the open project's row when its sessions are folded away", async () => {
+  const second = [SPACES[1], SPACES[0], SPACES[2]];
+  const enter = async (agentsFolded) => {
+    const { view } = await sidebar({ over: { ...onScreen("t0", "tb0", "sp1"), spaces: () => second }, own: { agentsFolded } });
+    view.enterList({ notify() {} });
+    return view.navKey;
+  };
+  assert.equal(await enter(new Set(["sp1"])), "space:sp1");
+  assert.equal(await enter(new Set()), "agent:t0");
 });
