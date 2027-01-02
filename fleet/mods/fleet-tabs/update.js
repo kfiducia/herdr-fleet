@@ -188,10 +188,23 @@ rm -f "$stage/release.tar.gz" "$stage/release.tar.gz.sig"
 src="$stage/src/fleet"
 got=$(version "$src/mods/fleet-chrome/version.json")
 [ "$got" = "$want" ] || { echo "the v$want release says it is \${got:-no version}" >&2; exit 3; }
+# Herdr's reason is the last line that is not a log line, a stack frame or its closing "check failed: <path>".
+reason() { printf '%s\\n' "$1" | awk '{ last = $0 } /^[^ \t]/ && !/^(WARN|INFO|check failed:)/ { why = $0 } END { print (why != "" ? why : last) }'; }
+# "interrupted": Herdr cut off a step that ran long, which a busy computer does to a good mod too. Asked up to 5 times.
+check() {
+  try=1
+  while :; do
+    out=$("$checker" check "$src/mods/$1" 2>&1 9>&-) && return 0
+    told=$(reason "$out")
+    [ "$told" = interrupted ] || { echo "$1 does not load on this Herdr: $told" >&2; exit 1; }
+    [ "$try" -lt 5 ] || { echo "$1 took too long to load, so nothing changed; try again when this computer is less busy" >&2; exit 1; }
+    sleep "$try"; try=$((try + 1))
+  done
+}
 say running check
 for new in "$src/mods"/*/; do
   name=$(basename "$new")
-  out=$("$checker" check "$src/mods/$name" 2>&1 9>&-) || { echo "$name does not load on this Herdr: $(printf '%s\\n' "$out" | tail -n 1)" >&2; exit 1; }
+  check "$name"
 done
 if [ -n "$keys" ]; then printf '%s\\n' "$keys" > "$stage/keys.json"; fi
 if [ "$layout" = 1 ]; then cp "$src/layouts/fleet.json" "$stage/fleet.json"; fi

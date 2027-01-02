@@ -46,6 +46,7 @@ Brings in Kanso 4.3.0 to 4.5.1. Kanso 4.5.2 is left out: its new Sleep keeps a C
 
 ### Fixed
 
+- An update no longer stops because this computer was busy: a panel Herdr cut off while checking it is checked again, up to five times. When a panel really does not load, the message gives Herdr's reason instead of a folder path.
 - Picking a conversation from a project's Resume opens its tab even when the computer takes a moment to answer: the menu stays until it opens. Before, the menu could close first and nothing opened.
 - Tasks opens in a project with many saved steps instead of failing with "This view could not be re-rendered". Long lists of plans and steps show a page at a time, and an earlier plan's steps are read when you open it.
 - The tab bar no longer fails to draw now and then on a busy computer: it reads your keyboard shortcuts once instead of once for each icon and tab.
