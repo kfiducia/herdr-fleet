@@ -238,6 +238,7 @@ test("Windows runs its tests in three shards, each on its own runner, in a job n
   assert.equal(ci.match(/windows-latest/g).length, 1, "only the Windows job runs on Windows");
   assert.deepEqual(ci.match(/^    needs: .+$/gm), Array(3).fill("    needs: platform"), "the gate, the beta and the stable release need Linux and macOS, never Windows");
   assert.match(await checksAction(), /run: npm test \$\{TEST_SHARD:\+-- --test-shard=\$TEST_SHARD\}/);
+  assert.match(await checksAction(), /"--test-shard=\$env:TEST_SHARD" \}\)\n[^\n]*\n\s+npm\.cmd test '--' --test-timeout=\d+ @shard\n/, "on Windows too");
 });
 
 const mixed = remote(["3.29.0", "3.30.0-beta.1", "3.30.0-beta.2", "3.30.0-rc.1", "3.30.0", "3.31.0-beta.1", "nightly", "v2.0.0-beta"]);
