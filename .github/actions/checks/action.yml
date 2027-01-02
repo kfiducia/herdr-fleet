@@ -36,8 +36,9 @@ runs:
       shell: pwsh
       run: |
         $env:PATH = "$env:ProgramFiles\Git\bin;$env:PATH"
-        $shard = @(if ($env:TEST_SHARD) { '--', "--test-shard=$env:TEST_SHARD" })
-        npm.cmd test @shard
+        $shard = @(if ($env:TEST_SHARD) { "--test-shard=$env:TEST_SHARD" })
+        # The limit is per file, and the updater's files start hundreds of processes: 3 minutes is too close there.
+        npm.cmd test '--' --test-timeout=480000 @shard
         exit $LASTEXITCODE
     - name: Tests
       if: runner.os != 'Windows'
