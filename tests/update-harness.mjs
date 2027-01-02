@@ -174,13 +174,13 @@ async function writeChecker(root, { record = false } = {}) {
     record ? `appendFileSync(join(root, "checks"), name + "\\n");` : "",
     record ? `if (existsSync(join(root, "slow")) && name === "fleet-toast") { while (!existsSync(join(root, "go"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); }` : "",
     `if (existsSync(join(root, "sabotage")) && name === "fleet-chrome") execFileSync("icacls", [modPath, "/deny", "*S-1-1-0:(OI)(CI)F"], { stdio: "ignore", windowsHide: true });`,
-    record ? `const refusals = join(root, "refusals");
+    `const refusals = join(root, "refusals");
 const [why, ...rest] = name === "fleet-tabs" && existsSync(refusals) ? readFileSync(refusals, "utf8").split("\\n") : [];
 if (why) {
   writeFileSync(refusals, rest.join("\\n"));
   console.error("WARN  herdr_app::mods: a log line\\n" + why + "\\n    at render (main.js?v=1:1:1)\\n\\n\\ncheck failed: " + modPath);
   process.exitCode = 1;
-}` : "",
+}`,
     "",
   ].filter((line) => line !== "").join("\n"));
   const checker = join(root, "check.cmd");
@@ -640,3 +640,17 @@ export const installedNew = async (f, cx) => {
 export const chromeMain = (home) => readFile(join(home, "mods/fleet-chrome/main.js"), "utf8");
 export const shippedKeys = async () => JSON.parse(await readFile(new URL("keys.json", repo), "utf8"))["layout:fleet"];
 export const errorsTold = (f) => f.toasts.filter((n) => n.level === "error").length;
+
+export async function lands(f, cx) {
+  await installed(f, cx);
+  assert.equal(await version(f.home), "1.1.0");
+}
+// An install refused with `error`: what you had is untouched and nothing is left staged.
+export async function refuses({ f, cx }, error) {
+  const before = await tree(f.home);
+  await f.updater.install(cx);
+  assert.match(f.updater.error ?? "", error);
+  assert.equal(await version(f.home), "1.0.0");
+  assert.deepEqual(await tree(f.home), before, "nothing installed changed");
+  assert.deepEqual(await staged(f.home), []);
+}

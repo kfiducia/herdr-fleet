@@ -477,11 +477,12 @@ const INSTALL_MAIN = [
   "    Die 3 ('the v' + $want + ' release says it is ' + $shown)",
   "  }",
   "  function Source-Mods { Get-ChildItem -LiteralPath (Join-Path $src 'mods') -Directory | Sort-Object Name }",
-  // As INSTALL_SCRIPT's reason and check. Windows PowerShell wraps a stderr line in an error record; [string] is its text,
-  // and under Stop its first one, a warning included, would end the check.
+  // As INSTALL_SCRIPT's reason and check. PowerShell wraps a stderr line in an error record. Its text is
+  // Exception.Message: before 7.6, [string] gives a blank line the exception's type name. Under Stop, Windows PowerShell
+  // ends the check at the first one, a warning included.
   "  function Get-Reason([string]$Text) {",
   "    $bits = @($Text -split [char]10 | ForEach-Object { $_.TrimEnd([char]13) } | Where-Object { $_ -ne '' })",
-  "    $told = @($bits | Where-Object { ($_ -match '^\\S') -and ($_ -cnotmatch '^(WARN|INFO|check failed:)') })",
+  "    $told = @($bits | Where-Object { ($_ -match '^\\S') -and ($_ -cnotmatch '^((ERROR|WARN|INFO|DEBUG|TRACE) |check failed:)') })",
   "    if ($told.Count -gt 0) { return [string]$told[-1] }",
   "    if ($bits.Count -gt 0) { return [string]$bits[-1] }",
   "    return ''",
@@ -494,7 +495,7 @@ const INSTALL_MAIN = [
   "      $out = ''",
   "      $bad = $false",
   "      $ErrorActionPreference = 'Continue'",
-  "      try { $out = & $checker @('check', $modPath) 2>&1 | ForEach-Object { [string]$_ } | Out-String; if ($LASTEXITCODE -ne 0) { $bad = $true } } catch { $bad = $true; $out = [string]$_.Exception.Message }",
+  "      try { $out = & $checker @('check', $modPath) 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ } } | Out-String; if ($LASTEXITCODE -ne 0) { $bad = $true } } catch { $bad = $true; $out = [string]$_.Exception.Message }",
   "      $ErrorActionPreference = 'Stop'",
   "      if (-not $bad) { break }",
   "      $reason = Get-Reason $out",
