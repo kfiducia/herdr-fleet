@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { fixtureSignatureRoute, hostFor, installed, staged, started, test, tree, version } from "./update-harness.mjs";
+import { fixtureSignatureRoute, hostFor, lands, refuses, started, test } from "./update-harness.mjs";
 
 test("The updater installs a signed release after fetching its signature", async (t) => {
   const { f, cx } = await started(t);
-  await installed(f, cx);
-  assert.equal(await version(f.home), "1.1.0");
+  await lands(f, cx);
   assert.ok(f.requested.has(fixtureSignatureRoute), "the updater requested the signature asset");
 });
 
@@ -17,13 +16,8 @@ for (const [signature, description, error] of [
 ]) {
   test(`The updater refuses a release ${description} without changing the install`, async (t) => {
     const { f, cx } = await started(t, { signature });
-    const before = await tree(f.home);
-    await f.updater.install(cx);
-    assert.match(f.updater.error ?? "", error);
-    assert.equal(await version(f.home), "1.0.0");
-    assert.deepEqual(await tree(f.home), before);
+    await refuses({ f, cx }, error);
     assert.deepEqual(await f.checks(), [], "the archive never reached the mod checker");
-    assert.deepEqual(await staged(f.home), []);
   });
 }
 

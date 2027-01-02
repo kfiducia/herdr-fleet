@@ -153,6 +153,10 @@ async function writeChecker(root, { record = false } = {}) {
         `echo "$name" >> "${root}/checks"`,
         `if [ -f "${root}/slow" ] && [ "$name" = fleet-toast ]; then while [ ! -f "${root}/go" ]; do sleep 0.05; done; fi`,
         `if [ -f "${root}/sabotage" ] && [ "$name" = fleet-chrome ]; then chmod 555 "$2"; fi`,
+        `if [ "$name" = fleet-tabs ] && [ -f "${root}/refusals" ] && why=$(sed -n 1p "${root}/refusals") && [ -n "$why" ]; then`,
+        `  sed 1d "${root}/refusals" > "${root}/refusals.part"; mv "${root}/refusals.part" "${root}/refusals"`,
+        `  printf 'WARN  herdr_app::mods: a log line\\n%s\\n    at render (main.js?v=1:1:1)\\n\\n\\ncheck failed: %s\\n' "$why" "$2" >&2; exit 1`,
+        "fi",
         "",
       ].join("\n")
       : `if [ -f "${root}/sabotage" ] && [ "$(basename "$2")" = fleet-chrome ]; then chmod 555 "$2"; fi\n`;
@@ -161,7 +165,7 @@ async function writeChecker(root, { record = false } = {}) {
   }
   const script = join(root, "check.mjs");
   await writeFile(script, [
-    `import { appendFileSync, existsSync } from "node:fs";`,
+    `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";`,
     `import { basename, join } from "node:path";`,
     `import { execFileSync } from "node:child_process";`,
     `const root = ${JSON.stringify(root)};`,
@@ -170,6 +174,13 @@ async function writeChecker(root, { record = false } = {}) {
     record ? `appendFileSync(join(root, "checks"), name + "\\n");` : "",
     record ? `if (existsSync(join(root, "slow")) && name === "fleet-toast") { while (!existsSync(join(root, "go"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); }` : "",
     `if (existsSync(join(root, "sabotage")) && name === "fleet-chrome") execFileSync("icacls", [modPath, "/deny", "*S-1-1-0:(OI)(CI)F"], { stdio: "ignore", windowsHide: true });`,
+    `const refusals = join(root, "refusals");
+const [why, ...rest] = name === "fleet-tabs" && existsSync(refusals) ? readFileSync(refusals, "utf8").split("\\n") : [];
+if (why) {
+  writeFileSync(refusals, rest.join("\\n"));
+  console.error("WARN  herdr_app::mods: a log line\\n" + why + "\\n    at render (main.js?v=1:1:1)\\n\\n\\ncheck failed: " + modPath);
+  process.exitCode = 1;
+}`,
     "",
   ].filter((line) => line !== "").join("\n"));
   const checker = join(root, "check.cmd");
@@ -289,7 +300,8 @@ export async function fixture(t, { layoutChanged = true, homeName = "O'Brien hom
   await writeFile(join(site, "v1.1.0/fleet/layouts/fleet.json"), shippedLayout);
 
   // Herdr's `herdr-app check`, faked: it notes each mod, and on a file's say holds fleet-toast (the last mod checked)
-  // (slow) or makes fleet-chrome, the last to go in, impossible to move into place (sabotage).
+  // (slow), refuses fleet-tabs once for each line of `refusals`, that line its reason, or makes
+  // fleet-chrome, the last to go in, impossible to move into place (sabotage).
   const checker = await writeChecker(root, { record: true });
 
   // The person's home: Fleet 1.0.0, a custom key, a live layout, another mod.
@@ -628,3 +640,17 @@ export const installedNew = async (f, cx) => {
 export const chromeMain = (home) => readFile(join(home, "mods/fleet-chrome/main.js"), "utf8");
 export const shippedKeys = async () => JSON.parse(await readFile(new URL("keys.json", repo), "utf8"))["layout:fleet"];
 export const errorsTold = (f) => f.toasts.filter((n) => n.level === "error").length;
+
+export async function lands(f, cx) {
+  await installed(f, cx);
+  assert.equal(await version(f.home), "1.1.0");
+}
+// An install refused with `error`: what you had is untouched and nothing is left staged.
+export async function refuses({ f, cx }, error) {
+  const before = await tree(f.home);
+  await f.updater.install(cx);
+  assert.match(f.updater.error ?? "", error);
+  assert.equal(await version(f.home), "1.0.0");
+  assert.deepEqual(await tree(f.home), before, "nothing installed changed");
+  assert.deepEqual(await staged(f.home), []);
+}
