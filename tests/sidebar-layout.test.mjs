@@ -224,16 +224,20 @@ test("j walks computers, projects, sessions, sub-sessions and asleep rows in the
 const onScreen = (terminal, tab, space) => ({ focused: () => ({ space, tab, pane: null, terminal, shown: null }) });
 const barsOf = (el, accent) => nodes(el).filter((kid) => kid.calls.some((call) => call[0] === "absolute") && last(kid, ["bg"]) === accent);
 
-test("The open session is marked in the real sidebar from its terminal alone: its pill, its row in Needs you, or its folded computer", async () => {
+test("The open session is marked in the real sidebar from its terminal alone: its pill, its row in Needs you, listed or opened, or its folded computer", async () => {
   const { tokens } = await load("fleet-panel/ui.js", ["tokens"], {});
   const c = tokens(SIDEBAR_THEME);
   const waiting = AGENTS.map((a) => ({ ...a, status: "blocked" }));
-  const { root } = await sidebar({ over: { ...onScreen("t0", "tb0", "sp1"), agents: () => waiting, shared: (key) => (key === "fleet.pieces" ? { "sidebar.switch": "hide", "sidebar.needs": "show" } : null) } });
+  const over = { ...onScreen("t0", "tb0", "sp1"), agents: () => waiting, shared: (key) => (key === "fleet.pieces" ? { "sidebar.switch": "hide", "sidebar.needs": "show" } : null) };
+  const { root } = await sidebar({ over });
+  const opened = await sidebar({ over, own: { needsOpen: true } });
   const pill = byId(root, "pill-agent-spaces");
   assert.ok(pill, "its row under the project has the pill");
   assert.equal(barsOf(pill, c.accent).length, 1, "with the accent bar");
-  assert.equal(last(byId(root, "needs-you-inline-t0"), ["bg"]), c.selected);
-  assert.notEqual(last(byId(root, "needs-you-inline-t9"), ["bg"]), c.selected);
+  for (const [drawn, list] of [[root, "needs-you-inline"], [opened.root, "needs-you"]]) {
+    assert.equal(last(byId(drawn, `${list}-t0`), ["bg"]), c.selected);
+    assert.notEqual(last(byId(drawn, `${list}-t9`), ["bg"]), c.selected);
+  }
 
   const remote = SPACES.map((w) => ({ ...w, active: w.id === "sp3" }));
   const away = await sidebar({ over: { ...onScreen("dark/t5", "tb3", "sp3"), spaces: () => remote }, own: { folded: new Set(["dark"]) } });

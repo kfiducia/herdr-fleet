@@ -382,6 +382,27 @@ test("/park parks once the turn that asked ends, and nothing parks by itself", a
   assert.equal(ran.length, 0, "idle for days: no auto-park unless chosen");
 });
 
+test("The open session's marks clear and it never parks itself, when Herdr names only its terminal; the others keep theirs", async () => {
+  const ran = [];
+  let focus = { tab: "a", pane: null, terminal: "t1" };
+  const over = { hc: async (args) => { ran.push(args); return { code: 0, stdout: "" }; }, focused: () => focus,
+    panes: () => [{ pane: "p1", terminal: "t1", tab: "a" }, { pane: "p2", terminal: "t2", tab: "b" }], shared: (key) => (key === "strip.state" ? { a: { focus: "p1" } } : null) };
+  const { Spaces } = await loadSidebar(recorder().host, over);
+  const day = 86400000, now = 10 * day;
+  const look = (labels, autoPark) => {
+    ran.length = 0;
+    const list = ["t1", "t2"].map((address) => ({ address, status: "idle", focused: false }));
+    Object.assign(new Spaces(), { autoPark }).tidyLabels(list, now, new Map(list.map(({ address }) => [address, { address, turn: 7, status_ms: now - 2 * day, labels }])));
+    return clone(ran);
+  };
+  const marks = { "fleet.unread": "1", "fleet.from": "Lead" };
+  const cleared = [["label", "t1", "fleet.unread="], ["label", "t1", "fleet.from="]];
+  assert.deepEqual(look(marks, "never"), cleared);
+  assert.deepEqual(look({}, "1d"), [["label", "t2", `fleet.settled=${now}:7`]], "only the one not open parks");
+  focus = { tab: "a", pane: null, terminal: null };
+  assert.deepEqual(look(marks, "never"), cleared, "a panel has the keyboard: the session is still on screen");
+});
+
 test("an agent moved to another project shows there, and only there, whatever space its terminal is in", async () => {
   const view = await projectsView(new Map([["t1", { address: "t1", labels: { "fleet.id": "t1-5" } }], ["t2", { address: "t2", labels: {} }]]),
     new Map([["term:t1-5", { project: "sp-fleet", projectAt: 1 }]]));
