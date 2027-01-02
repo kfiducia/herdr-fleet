@@ -41,7 +41,7 @@ test("a pair is said once while it lasts, and again only after it was gone", asy
   assert.equal(overlapBody(one[0]), "a and b");
 });
 
-test("the scan reads committed, uncommitted and new files of worktrees at work, and skips idle and merged ones", { skip: !gitOk() }, async (t) => {
+test("the scan reads committed, uncommitted and new files of worktrees at work, and skips idle and merged ones", { skip: process.platform === "win32" ? "Fleet does not scan on Windows" : !gitOk() }, async (t) => {
   const { OVERLAP_SH, parseChanges } = await mod();
   const home = realpathSync(await temporary(t)), repo = join(home, "github", "app");
   mkdirSync(repo, { recursive: true });
